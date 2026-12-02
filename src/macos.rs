@@ -2614,6 +2614,17 @@ fn enable_sleep_and_trigger_if_lid_closed() -> Result<()> {
     Ok(())
 }
 
+/// The "Pop" at lid close says "asp keeps this Mac awake". It plays only when
+/// sleep is really disabled: a working agent alone isn't enough, since low
+/// battery, force sleep or a thermal warning let the Mac sleep anyway (the Pop
+/// played at 7 % battery and the Mac slept right after, 02/12/2026).
+fn on_lid_closed() {
+    if is_sleep_disabled() {
+        logging::log("[lid] Lid closed, the Mac stays awake");
+        play_lid_close_sound();
+    }
+}
+
 fn play_lid_close_sound() {
     std::thread::spawn(|| {
         let current_vol = Command::new("osascript")
@@ -4007,10 +4018,7 @@ fn cmd_menubar() -> Result<()> {
             tick_counter += 1;
 
             if LID_JUST_CLOSED.swap(false, Ordering::SeqCst) {
-                let active = count_active_pids();
-                if active > 0 {
-                    play_lid_close_sound();
-                }
+                on_lid_closed();
             }
 
             if tick_counter.is_multiple_of(100) {
@@ -4266,10 +4274,7 @@ fn cmd_agent() -> Result<()> {
             }
 
             if LID_JUST_CLOSED.swap(false, Ordering::SeqCst) {
-                let active = count_active_pids();
-                if active > 0 {
-                    play_lid_close_sound();
-                }
+                on_lid_closed();
             }
         }
 
