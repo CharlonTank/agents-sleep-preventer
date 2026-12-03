@@ -206,6 +206,7 @@ The app requests only TWO permissions: Microphone and Accessibility.
   - Shared pieces: processes from /proc behind the same `ProcessInfo` / `load_process_table` / `get_process_cwd` names; `monitor::system` per platform (Pss+SwapPss, PSI pressure, /proc/meminfo); `voice.rs` (chunked Parakeet, also used by dictation); `claude_profiles.rs`.
   - Linux specifics: the bot token is `<data_dir>/token` (0600), voice notes are decoded by ffmpeg, `asp telegram voice` downloads the model, and there are no notifications.
   - CI: the Linux workflow tests the build and uploads `AgentsSleepPreventer-X-linux-x86_64.tar.gz`. Releases require it in `dist/`, like the Windows zip. The website serves `install.sh`.
+  - CI on every push: the macOS, Linux and Windows workflows each run `cargo clippy --all-targets -- -D warnings` and the tests, so keep clippy at 0 warnings on all three. Code used by one platform only gets `#[cfg(...)]`, not `allow(dead_code)`.
 - **The `asp` CLI on the PATH** (`/usr/local/bin/asp`) is a symlink to the app's binary (`sync_installed_cli`; the agent fixes old copies at startup).
 - **A fresh target dir** (worktree) fails to build `coreaudio-sys` with the MacOSX27 SDK ("KernelKit requires -fdefine_target_os_macros"). Build with `COREAUDIO_SDK_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`.
 
