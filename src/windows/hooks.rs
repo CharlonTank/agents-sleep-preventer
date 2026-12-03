@@ -190,8 +190,10 @@ mod tests {
         let encoded = command.split_whitespace().last().unwrap();
         let bytes = STANDARD.decode(encoded).unwrap();
         let words = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect::<Vec<_>>();
         let decoded = String::from_utf16(&words).unwrap();
         assert_eq!(decoded, format!("{SCRIPT_HEADER}& 'C:/Users/O''Brien & $Co/asp.exe' start --asp-hook; exit $LASTEXITCODE"));

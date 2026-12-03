@@ -171,7 +171,9 @@ mod tests {
         let inputs = unicode_inputs(text);
         assert_eq!(inputs.len(), text.encode_utf16().count() * 2);
         let words = inputs
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| unsafe {
                 assert_eq!(
                     pair[1].Anonymous.ki.dwFlags,
