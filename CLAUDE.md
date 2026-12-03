@@ -68,11 +68,23 @@ To publish a new version:
 4. `cargo xtask release X.Y.Z --upload` (requires a clean pushed HEAD; creates or updates `vX.Y.Z`, marks it latest, uploads the DMG and `appcast.xml`, verifies the release assets and latest Sparkle feed)
 5. Bump the Homebrew cask: `$(brew --repository charlontank/tap)/Casks/agents-sleep-preventer.rb` (`version` + `sha256` of the DMG from `shasum -a 256`), `brew style` it, commit and push the tap.
 
+Without the build Mac, the Release workflow (`.github/workflows/release.yml`, macOS runner) replaces steps 1–4:
+
+1. `cargo xtask bump X.Y.Z` (runs on any OS), add `release-notes/X.Y.Z.md`, commit and push on main.
+2. `gh workflow run release.yml -f version=X.Y.Z` builds, signs and notarizes only. The DMG and `appcast.xml` stay in the run as the `AgentsSleepPreventer-macos` artifact, so check them first.
+3. `gh workflow run release.yml -f version=X.Y.Z -f publish=true` publishes. It rebuilds and tests Windows and Linux on that commit (`workflow_call`), then runs `cargo xtask release X.Y.Z --upload` on the macOS runner.
+4. Step 5 above, with the DMG's sha256 taken from the release asset.
+
+The keys are repository secrets, set from the build Mac's keychain on 04/12/2026:
+- signing: the Developer ID Application identity in `MACOS_CERTIFICATE_P12` (base64) and `MACOS_CERTIFICATE_PASSWORD`;
+- notarization: the App Store Connect API key in `NOTARY_API_KEY_P8`, `NOTARY_API_KEY_ID` and `NOTARY_API_ISSUER_ID`, which xtask reads as `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` instead of the `notary` profile;
+- appcast: the Sparkle private key in `SPARKLE_ED_PRIVATE_KEY`, which xtask reads from the file in `SPARKLE_KEY_FILE` instead of the keychain.
+
 **IMPORTANT**: Minimum macOS is `MACOS_DEPLOYMENT_TARGET` in xtask (14.0) = `LSMinimumSystemVersion` in Info.plist; keep them equal. swiftc gets `-target arm64-apple-macos14.0`, cmake `CMAKE_OSX_DEPLOYMENT_TARGET`, cargo/cc `MACOSX_DEPLOYMENT_TARGET`. Without them every tool defaults to the build machine's macOS (5.0.7–5.2.0 shipped requiring macOS 27). `verify_deployment_target` fails the build if any bundled binary's `minos` is higher. whisper.cpp needs ≥ 13.3 (new Accelerate `cblas_sgemm`). whisper-cli is built in `/tmp/whisper.cpp/build-portable` with `GGML_NATIVE=OFF` + `-march=armv8.4-a+dotprod+fp16` (M1 baseline), never `-mcpu=native` of the build Mac.
 
 **IMPORTANT**: The app icon source is `AppIcon.icon` (Icon Composer package: `icon.json` + one full-bleed opaque 1024 px `Assets/artwork.png`, no rounded corners or margin). `compile_app_icon` runs `xcrun actool` at build time to produce `Assets.car` (macOS 26+, which draws the squircle itself) and `AppIcon.icns` (older macOS); Info.plist sets both `CFBundleIconName` and `CFBundleIconFile`. Never ship a hand-made icns alone: macOS 26+ shrinks legacy icons onto a gray plate. The artwork is rendered from `assets/logo-animated.svg`'s geometry.
 
-**IMPORTANT**: The keychain profile is `"notary"` (NOT "notarytool").
+**IMPORTANT**: On the build Mac, the keychain profile is `"notary"` (NOT "notarytool"). The Release workflow uses the API key variables above instead.
 
 **IMPORTANT**: Update the version number in README.md download links when releasing a new version.
 

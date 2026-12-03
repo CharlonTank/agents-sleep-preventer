@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +19,12 @@ const SPARKLE_RELEASE_URL: &str =
 const SPARKLE_KEY_ACCOUNT: &str = "CharlonTank-agents-sleep-preventer";
 const LEGACY_SPARKLE_KEY_ACCOUNT: &str = "CharlonTank-claude-sleep-preventer";
 const SPARKLE_APPCAST_ASSET_NAME: &str = "appcast.xml";
+/// Release CI only: file holding the Sparkle private key (`generate_keys -x`),
+/// used instead of the build Mac's keychain.
+const SPARKLE_KEY_FILE_ENV: &str = "SPARKLE_KEY_FILE";
+/// Release CI only: App Store Connect API key for notarytool, used instead of
+/// the build Mac's "notary" keychain profile. All three or none.
+const NOTARY_KEY_ENV: [&str; 3] = ["NOTARY_KEY_PATH", "NOTARY_KEY_ID", "NOTARY_ISSUER_ID"];
 const GITHUB_REPO: &str = "CharlonTank/agents-sleep-preventer";
 const OWNED_HOOK_MARKERS: [&str; 4] = [
     "AgentsSleepPreventer.app/Contents/MacOS/asp",
@@ -74,6 +81,12 @@ enum Commands {
         #[arg(long)]
         open: bool,
     },
+    /// Bump the version in Cargo.toml, Cargo.lock, Info.plist and README.md
+    /// only (any OS): the first step of a release built by the Release workflow
+    Bump {
+        /// New version (e.g. 2.5.1)
+        version: String,
+    },
     /// Bump version and build/publish release artifacts
     Release {
         /// New version to release (e.g. 2.5.1)
@@ -105,6 +118,7 @@ fn main() -> Result<()> {
             keep_model,
         } => complete_test(skip_notarize, keep_model),
         Commands::ReplaceApp { open } => replace_app(open),
+        Commands::Bump { version } => bump_version(&version),
         Commands::Release {
             version,
             skip_notarize,
@@ -644,49 +658,55 @@ fn generate_appcast(version: &str) -> Result<AppcastArtifacts> {
     let download_prefix = release_asset_base_url(version);
     let release_url = release_tag_url(version);
     let repo_url = github_repo_url();
-    let mut generated = false;
-    for account in [SPARKLE_KEY_ACCOUNT, LEGACY_SPARKLE_KEY_ACCOUNT] {
-        let args = vec![
-            "--account",
-            account,
-            "--download-url-prefix",
-            download_prefix.as_str(),
-            "--embed-release-notes",
-            "--full-release-notes-url",
-            release_url.as_str(),
-            "--link",
-            repo_url.as_str(),
-            "--versions",
-            version,
-            "-o",
-            appcast_path.to_str().unwrap(),
-            staging_dir.to_str().unwrap(),
-        ];
+    let common_args = [
+        "--download-url-prefix",
+        download_prefix.as_str(),
+        "--embed-release-notes",
+        "--full-release-notes-url",
+        release_url.as_str(),
+        "--link",
+        repo_url.as_str(),
+        "--versions",
+        version,
+        "-o",
+        appcast_path.to_str().unwrap(),
+        staging_dir.to_str().unwrap(),
+    ];
 
-        println!("  Generating Sparkle appcast with key account: {}", account);
-        if Command::new(&generate_appcast_bin)
-            .args(&args)
+    // The release CI has no keychain: it hands the private key over as a file.
+    let key_choices: Vec<(String, [OsString; 2])> = match std::env::var_os(SPARKLE_KEY_FILE_ENV) {
+        Some(key_file) => vec![(
+            format!("the key file in {SPARKLE_KEY_FILE_ENV}"),
+            ["--ed-key-file".into(), key_file],
+        )],
+        None => [SPARKLE_KEY_ACCOUNT, LEGACY_SPARKLE_KEY_ACCOUNT]
+            .into_iter()
+            .map(|account| {
+                (
+                    format!("key account {account}"),
+                    ["--account".into(), account.into()],
+                )
+            })
+            .collect(),
+    };
+    let generated = key_choices.iter().any(|(label, key_args)| {
+        println!("  Generating Sparkle appcast with {label}");
+        Command::new(&generate_appcast_bin)
+            .args(key_args)
+            .args(common_args)
             .status()
             .map(|status| status.success())
             .unwrap_or(false)
-        {
-            generated = true;
-            break;
-        }
-
-        if account == SPARKLE_KEY_ACCOUNT {
-            println!(
-                "  Sparkle key account {} failed, trying legacy account {}...",
-                SPARKLE_KEY_ACCOUNT, LEGACY_SPARKLE_KEY_ACCOUNT
-            );
-        }
-    }
+    });
 
     if !generated {
+        let tried: Vec<&str> = key_choices
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect();
         bail!(
-            "Failed to generate Sparkle appcast with key accounts {} or {}",
-            SPARKLE_KEY_ACCOUNT,
-            LEGACY_SPARKLE_KEY_ACCOUNT
+            "Failed to generate Sparkle appcast with {}",
+            tried.join(" or ")
         );
     }
 
@@ -705,12 +725,38 @@ fn generate_appcast(version: &str) -> Result<AppcastArtifacts> {
     })
 }
 
+/// notarytool arguments: the App Store Connect API key named by NOTARY_KEY_ENV
+/// (release CI), else the build Mac's "notary" keychain profile.
+fn notary_credentials() -> Result<Vec<String>> {
+    let values: Vec<Option<String>> = NOTARY_KEY_ENV
+        .iter()
+        .map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .collect();
+    match values.as_slice() {
+        [Some(key_path), Some(key_id), Some(issuer_id)] => Ok(vec![
+            "--key".to_string(),
+            key_path.clone(),
+            "--key-id".to_string(),
+            key_id.clone(),
+            "--issuer".to_string(),
+            issuer_id.clone(),
+        ]),
+        [None, None, None] => Ok(vec!["--keychain-profile".to_string(), "notary".to_string()]),
+        _ => bail!(
+            "Set all of {} or none of them (then the \"notary\" keychain profile is used)",
+            NOTARY_KEY_ENV.join(", ")
+        ),
+    }
+}
+
 fn build_dmg(skip_notarize: bool) -> Result<()> {
     let version = get_version()?;
     let dmg_name = format!("AgentsSleepPreventer-{}.dmg", version);
     let sparkle_root = ensure_sparkle()?;
     let sparkle_framework_slice = sparkle_root.join("Sparkle.xcframework/macos-arm64_x86_64");
     let sparkle_framework = sparkle_framework_slice.join("Sparkle.framework");
+    // Checked before the long build so a half-set CI environment fails fast.
+    let notary_credentials = notary_credentials()?;
 
     println!("=== Building Agent Session Pilot v{} DMG ===\n", version);
 
@@ -832,17 +878,15 @@ fn build_dmg(skip_notarize: bool) -> Result<()> {
     } else {
         // Step 10: Notarize & Staple
         println!("[10/10] Notarizing (this may take a few minutes)...");
-        run(
-            "xcrun",
-            &[
-                "notarytool",
-                "submit",
-                &dmg_name,
-                "--keychain-profile",
-                "notary",
-                "--wait",
-            ],
-        )?;
+        let mut notarize_args = vec![
+            "notarytool".to_string(),
+            "submit".to_string(),
+            dmg_name.clone(),
+        ];
+        notarize_args.extend(notary_credentials);
+        notarize_args.push("--wait".to_string());
+        let notarize_args: Vec<&str> = notarize_args.iter().map(String::as_str).collect();
+        run("xcrun", &notarize_args)?;
 
         println!("  Stapling...");
         run("xcrun", &["stapler", "staple", &dmg_name])?;
@@ -1491,7 +1535,12 @@ fn verify_uploaded_release(version: &str) -> Result<()> {
 
     let windows_name = format!("AgentsSleepPreventer-{version}-windows-x86_64.zip");
     let linux_name = format!("AgentsSleepPreventer-{version}-linux-x86_64.tar.gz");
-    for required_asset in [&dmg_name, SPARKLE_APPCAST_ASSET_NAME, &windows_name, &linux_name] {
+    for required_asset in [
+        &dmg_name,
+        SPARKLE_APPCAST_ASSET_NAME,
+        &windows_name,
+        &linux_name,
+    ] {
         let found = assets.iter().any(|asset| {
             asset
                 .get("name")

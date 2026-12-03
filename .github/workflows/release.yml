@@ -1,0 +1,105 @@
+name: Release
+
+# Publishes vX.Y.Z without the build Mac: Windows and Linux are rebuilt and
+# tested on the released commit, then the macOS job builds, signs, notarizes
+# and runs `cargo xtask release X.Y.Z [--upload]`. The version bump must be
+# committed and pushed on main first. Without "publish", nothing is published:
+# the signed DMG and the appcast are kept as workflow artifacts to inspect.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version X.Y.Z, already bumped and pushed on main"
+        required: true
+        type: string
+      publish:
+        description: "Publish the GitHub release (otherwise build, sign and notarize only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+  linux:
+    uses: ./.github/workflows/linux.yml
+
+  macos:
+    needs: [windows, linux]
+    runs-on: macos-26
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tested Windows and Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: AgentsSleepPreventer-*-x86_64
+          path: dist
+          merge-multiple: true
+      - name: Signing keychain
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -base64 24)
+          echo "::add-mask::$keychain_password"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          (umask 077; printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12")
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/developer-id.p12"
+          for ca in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSL "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"
+            security import "$RUNNER_TEMP/$ca.cer" -k "$keychain"
+          done
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTARY_API_KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          export NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          export SPARKLE_KEY_FILE="$RUNNER_TEMP/sparkle.key"
+          (
+            umask 077
+            printf '%s\n' "$NOTARY_API_KEY_P8" > "$NOTARY_KEY_PATH"
+            printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$SPARKLE_KEY_FILE"
+          )
+          if [ "$PUBLISH" = true ]; then
+            cargo xtask release "$VERSION" --upload
+          else
+            cargo xtask release "$VERSION"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AgentsSleepPreventer-macos
+          path: |
+            AgentsSleepPreventer-*.dmg
+            target/release/sparkle-appcast/appcast.xml
+          if-no-files-found: ignore
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/sparkle.key"
