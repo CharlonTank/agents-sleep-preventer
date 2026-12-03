@@ -351,7 +351,9 @@ fn free_space(path: &str) -> u64 {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return 0;
     }
-    stat.f_bavail as u64 * stat.f_frsize
+    #[allow(clippy::unnecessary_cast)] // f_bavail is u32 on macOS, u64 on Linux
+    let available_blocks = stat.f_bavail as u64;
+    available_blocks * stat.f_frsize
 }
 
 fn session_folders(home: &Path) -> Vec<PathBuf> {

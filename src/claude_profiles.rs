@@ -20,6 +20,7 @@ pub fn claude_config_dirs(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(target_os = "macos")] // the menu bar's profile list
 /// A profile as people call it: "default" for ~/.claude, "work" for
 /// ~/.claude-work, else its folder's name.
 pub fn profile_label(home: &Path, dir: &Path) -> String {
@@ -36,6 +37,7 @@ pub fn profile_label(home: &Path, dir: &Path) -> String {
     }
 }
 
+#[cfg(target_os = "macos")] // the menu bar's profile list
 /// The profile a session runs under: its CLAUDE_CONFIG_DIR, else ~/.claude.
 pub fn profile_dir(home: &Path, config_dir: Option<&str>) -> PathBuf {
     match config_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
@@ -47,6 +49,7 @@ pub fn profile_dir(home: &Path, config_dir: Option<&str>) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "macos")] // the menu bar's profile list
 /// The Claude account a profile is logged into: `oauthAccount.emailAddress`
 /// in its .claude.json. Claude Code without CLAUDE_CONFIG_DIR keeps the
 /// default profile's in ~/.claude.json, so the fresher of the two counts.
@@ -68,7 +71,7 @@ pub fn profile_account(home: &Path, dir: &Path) -> Option<String> {
         .map(|(_, email)| email)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
