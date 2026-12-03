@@ -20,6 +20,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Build scripts bake the Xcode path in: never reuse another Xcode's cache.
+          key: xcode-27.2
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
