@@ -1161,21 +1161,23 @@ impl Bot {
         Ok(id)
     }
 
-    fn app_takes(&self, name: &str) -> bool {
-        self.private_app.as_deref().is_some_and(|address| api::app_takes(address, name))
+    /// An urgent message always goes through Telegram; the app reads it in
+    /// the journal like any other.
+    fn app_takes(&self, name: &str, urgent: bool) -> bool {
+        !urgent && self.private_app.as_deref().is_some_and(|address| api::app_takes(address, name))
     }
 
     /// A session's private message for the owner's app: the app reads it in
     /// the journal, so a line that can't be written is an error. Its number
     /// is negative, never one of Telegram's.
-    fn to_app(&self, name: &str, record: Object, urgent: bool) -> Result<i64> {
+    fn to_app(&self, name: &str, record: Object) -> Result<i64> {
         let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
         let id = -i64::try_from(micros)?;
         let mut entry = obj(json!({
             "at": now(), "message_id": id, "from": "claude", "session": name, "thread_id": null,
         }));
         entry.extend(record);
-        if !urgent && self.asleep(Some(name), now()) {
+        if self.asleep(Some(name), now()) {
             entry.insert("silent".into(), json!(true));
         }
         self.store.append(&Value::Object(entry))?;
@@ -1308,11 +1310,11 @@ impl Bot {
         }
         let mut ids = Vec::new();
         let parts = chunks(text.trim());
-        if self.app_takes(name) {
+        if self.app_takes(name, extras.urgent) {
             for (index, part) in parts.iter().enumerate() {
                 let buttons = Self::buttons_of(extras, index, parts.len());
                 let (_, record) = self.with_buttons(Params::new(), obj(json!({"text": part})), buttons)?;
-                ids.push(self.to_app(name, record, extras.urgent)?);
+                ids.push(self.to_app(name, record)?);
             }
             return Ok(ids);
         }
@@ -1395,9 +1397,9 @@ impl Bot {
             self.store.journal(&Value::Object(entry));
             return Ok(id);
         }
-        if self.app_takes(name) {
+        if self.app_takes(name, extras.urgent) {
             let (_, record) = self.with_buttons(Params::new(), record, extras.buttons)?;
-            return self.to_app(name, record, extras.urgent);
+            return self.to_app(name, record);
         }
         for attempt in 1..=2 {
             let thread = self.thread_of(name);

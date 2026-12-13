@@ -1840,19 +1840,34 @@ fn the_owners_app_takes_private_messages_instead_of_telegram() {
 #[test]
 fn the_owners_app_takes_files_with_their_path() {
     let mut h = harness();
-    h.bot.private_app = Some(app(TAKES).0);
+    let (address, paths) = app(TAKES);
+    h.bot.private_app = Some(address);
     h.night();
     let pdf = h.dir.path().join("rapport.pdf");
     std::fs::write(&pdf, b"%PDF").unwrap();
-    let urgent = Extras { urgent: true, ..Extras::default() };
     assert!(h.bot.send_document(&pdf, "fable", "Le rapport", false, Extras::default()).unwrap() < 0);
     let entry = h.last_entry();
     assert_eq!(entry.text("text"), Some("[fichier] rapport.pdf\nLe rapport"));
     assert_eq!(entry.text("file"), pdf.canonicalize().unwrap().to_str());
     assert_eq!(entry.get("silent"), Some(&json!(true)));
-    h.bot.send_document(&pdf, "fable", "", false, urgent).unwrap();
-    assert!(h.last_entry().get("silent").is_none());
     assert!(h.tg.borrow().calls.is_empty());
+    assert_eq!(paths.try_iter().count(), 1);
+}
+
+#[test]
+fn urgent_messages_stay_on_telegram_without_asking_the_owners_app() {
+    let mut h = harness();
+    let (address, paths) = app(TAKES);
+    h.bot.private_app = Some(address);
+    h.night();
+    let pdf = h.dir.path().join("rapport.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    let urgent = Extras { urgent: true, ..Extras::default() };
+    assert!(h.bot.send_with("La prod est tombée.", "fable", false, urgent).unwrap()[0] > 0);
+    assert!(h.last_entry().get("silent").is_none());
+    assert!(h.bot.send_document(&pdf, "fable", "", false, urgent).unwrap() > 0);
+    assert_eq!((h.sent().len(), h.calls("sendDocument").len()), (1, 1));
+    assert!(paths.try_iter().next().is_none());
 }
 
 #[test]
