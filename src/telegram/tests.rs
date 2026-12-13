@@ -853,6 +853,8 @@ fn a_build_counts_as_replaced_once_the_new_one_has_settled() {
         std::fs::rename(&staged, &path).unwrap();
     };
     install("v1", 0o755);
+    // Kept, so that v2 can't get its inode within the same clock tick.
+    std::fs::hard_link(&path, dir.path().join("asp.v1")).unwrap();
     let build = super::Build::at(path.clone(), Duration::ZERO);
     assert!(!build.replaced());
     install("v2 being copied", 0o644);
@@ -1783,6 +1785,112 @@ fn at_night_a_file_goes_without_sound() {
     h.bot.send_document(&file, "fable", "Le rapport", false, Extras::default()).unwrap();
     assert!(Harness::silent(&h.calls("sendDocument").pop().unwrap()));
     assert_eq!(h.last_entry().get("silent"), Some(&json!(true)));
+}
+
+// The owner's own app, asked before each private message.
+
+/// An app on this machine giving `response` to every request; returns its
+/// address and the paths it was asked.
+fn app(response: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/seule/", server.local_addr().unwrap());
+    let (asked, paths) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+            let _ = asked.send(first.split(' ').nth(1).unwrap().to_string());
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (address, paths)
+}
+
+const TAKES: &str = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\noui";
+
+#[test]
+fn the_owners_app_takes_private_messages_instead_of_telegram() {
+    let mut h = harness();
+    h.topics();
+    let (address, paths) = app(TAKES);
+    h.bot.private_app = Some(address);
+    let labels = ["Oui".to_string(), "Non".to_string()];
+    let extras = Extras { buttons: &labels, ..Extras::default() };
+    let text = format!("{}\n\nOn y va ?", "Une ligne du rapport.\n".repeat(250));
+    let ids = h.bot.send_with(&text, "nova-studio", false, extras).unwrap();
+    assert!(h.tg.borrow().calls.is_empty());
+    let entries = h.bot.store.entries();
+    assert!(entries.len() > 1);
+    assert_eq!(ids, entries.iter().map(|e| e.int("message_id").unwrap()).collect::<Vec<_>>());
+    assert!(ids.windows(2).all(|pair| pair[1] < pair[0] && pair[0] < 0));
+    for entry in &entries {
+        assert_eq!((entry.text("from"), entry.text("session")), (Some("claude"), Some("nova-studio")));
+        assert!(entry.get("thread_id").is_some_and(Value::is_null) && entry.get("silent").is_none());
+    }
+    let (last, before) = entries.split_last().unwrap();
+    assert!(last.text("text").unwrap().ends_with("On y va ?"));
+    assert_eq!(last.get("buttons"), Some(&json!(["Oui", "Non"])));
+    assert!(before.iter().all(|entry| entry.get("buttons").is_none()));
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/seule/nova-studio"]);
+}
+
+#[test]
+fn the_owners_app_takes_files_with_their_path() {
+    let mut h = harness();
+    h.bot.private_app = Some(app(TAKES).0);
+    h.night();
+    let pdf = h.dir.path().join("rapport.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    let urgent = Extras { urgent: true, ..Extras::default() };
+    assert!(h.bot.send_document(&pdf, "fable", "Le rapport", false, Extras::default()).unwrap() < 0);
+    let entry = h.last_entry();
+    assert_eq!(entry.text("text"), Some("[fichier] rapport.pdf\nLe rapport"));
+    assert_eq!(entry.text("file"), pdf.canonicalize().unwrap().to_str());
+    assert_eq!(entry.get("silent"), Some(&json!(true)));
+    h.bot.send_document(&pdf, "fable", "", false, urgent).unwrap();
+    assert!(h.last_entry().get("silent").is_none());
+    assert!(h.tg.borrow().calls.is_empty());
+}
+
+#[test]
+fn without_a_clear_yes_from_the_owners_app_telegram_gets_the_message() {
+    let closed = {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/seule", server.local_addr().unwrap())
+    };
+    // Accepts the connection (the system does) and never answers.
+    let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let answers = [
+        app("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnon").0,
+        app("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\noui\n").0,
+        app("HTTP/1.1 500 Oops\r\nContent-Length: 3\r\nConnection: close\r\n\r\noui").0,
+        closed,
+        format!("http://{}", mute.local_addr().unwrap()),
+        "pas une adresse".to_string(),
+    ];
+    for address in answers {
+        let mut h = harness();
+        h.bot.private_app = Some(address.clone());
+        let began = std::time::Instant::now();
+        assert!(h.bot.send("Bonjour", "nova-studio", false).unwrap()[0] > 0, "{address}");
+        assert!(began.elapsed() < Duration::from_secs(3), "{address}");
+        assert_eq!(h.sent().len(), 1, "{address}");
+    }
+}
+
+#[test]
+fn a_project_group_never_goes_to_the_owners_app() {
+    let mut h = harness();
+    h.group();
+    let (address, paths) = app(TAKES);
+    h.bot.private_app = Some(address);
+    h.bot.send("C’est en ligne.", "alice-site", false).unwrap();
+    assert_eq!(h.last_sent().get("chat_id"), Some(GROUP.to_string().as_str()));
+    assert!(paths.try_iter().next().is_none());
+    assert!(h.bot.send("pour toi", "alice-site", true).unwrap()[0] < 0);
 }
 
 #[test]

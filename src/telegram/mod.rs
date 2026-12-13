@@ -182,6 +182,8 @@ pub(crate) struct TelegramSettings {
     /// This machine's token on the bot's relay, when it has one.
     #[cfg(target_os = "macos")]
     relay_keychain_service: Option<String>,
+    /// Asked before each private message to the owner: `GET private_app/NAME`.
+    private_app: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
@@ -491,12 +493,14 @@ fn open_bot() -> Result<Bot> {
     let relay = api::HttpRelay::new(relay_token_reader(&settings));
     let code = std::env::current_exe().unwrap_or_default();
     let sessions = Store::new(data_dir(&settings));
-    Ok(Bot::new(
+    let mut bot = Bot::new(
         store,
         Box::new(tg),
         Box::new(relay),
         Box::new(move || running_listeners(&code, &|pid, session| listener_build(&sessions, pid, session)).0),
-    ))
+    );
+    bot.private_app = settings.private_app;
+    Ok(bot)
 }
 
 /// The given name, else the git repository's, else the folder's.

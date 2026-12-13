@@ -18,6 +18,8 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A file the server hasn't started sending by then won't come.
 const FILE_FIRST_BYTE: Duration = Duration::from_secs(20);
+/// The owner's app, on this machine, answers within this or not at all.
+const APP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Form parameters of an API call, in order; values are already strings
 /// (numbers formatted, nested objects as JSON).
@@ -151,6 +153,22 @@ fn agent() -> ureq::Agent {
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .build();
     ureq::Agent::with_parts(config, DefaultConnector::new(), Ipv4First::default())
+}
+
+/// Whether the owner's own app at `address` takes this session's private
+/// messages instead of Telegram (`GET address/session`): only when it
+/// answers exactly "oui". No answer, an error, anything else: Telegram.
+pub(crate) fn app_takes(address: &str, session: &str) -> bool {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(APP_TIMEOUT))
+        .proxy(None)
+        .build();
+    ureq::Agent::new_with_config(config)
+        .get(format!("{}/{session}", address.trim_end_matches('/')))
+        .call()
+        .ok()
+        .and_then(|response| response.into_body().with_config().limit(16).read_to_string().ok())
+        .is_some_and(|answer| answer == "oui")
 }
 
 pub struct HttpTelegram {

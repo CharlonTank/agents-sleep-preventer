@@ -19,7 +19,7 @@
 //! sync-telegram writes, so both can share one data folder; its journals
 //! mark the owner's messages `from: "charles"`, read like `"owner"`.
 
-use super::api::{ApiError, Params, Relay, Telegram};
+use super::api::{self, ApiError, Params, Relay, Telegram};
 use super::store::{now, Fields, Lock, Object, Store};
 use super::text::{address, chunks, crc32, day_and_time, display, escape, local_time, normal, stamp, tag};
 use anyhow::{anyhow, bail, Result};
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// French or English, picked once per bot from `bot.json` "language".
 macro_rules! say {
@@ -116,6 +116,9 @@ pub struct Bot {
     relay: Box<dyn Relay>,
     /// Listeners still running a build older than the installed one.
     old_listeners: Listeners,
+    /// The owner's own app, which may take their private messages
+    /// instead of Telegram (`app_takes`). None: always Telegram.
+    pub(crate) private_app: Option<String>,
     identity: OnceCell<(bool, String)>,
 }
 
@@ -240,6 +243,7 @@ impl Bot {
             tg,
             relay,
             old_listeners,
+            private_app: None,
             identity: OnceCell::new(),
         }
     }
@@ -1157,6 +1161,27 @@ impl Bot {
         Ok(id)
     }
 
+    fn app_takes(&self, name: &str) -> bool {
+        self.private_app.as_deref().is_some_and(|address| api::app_takes(address, name))
+    }
+
+    /// A session's private message for the owner's app: the app reads it in
+    /// the journal, so a line that can't be written is an error. Its number
+    /// is negative, never one of Telegram's.
+    fn to_app(&self, name: &str, record: Object, urgent: bool) -> Result<i64> {
+        let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
+        let id = -i64::try_from(micros)?;
+        let mut entry = obj(json!({
+            "at": now(), "message_id": id, "from": "claude", "session": name, "thread_id": null,
+        }));
+        entry.extend(record);
+        if !urgent && self.asleep(Some(name), now()) {
+            entry.insert("silent".into(), json!(true));
+        }
+        self.store.append(&Value::Object(entry))?;
+        Ok(id)
+    }
+
     /// The keyboard of these labels: on one line when they are short,
     /// otherwise one per line.
     fn keyboard(&self, labels: &[String]) -> Result<Value> {
@@ -1283,6 +1308,14 @@ impl Bot {
         }
         let mut ids = Vec::new();
         let parts = chunks(text.trim());
+        if self.app_takes(name) {
+            for (index, part) in parts.iter().enumerate() {
+                let buttons = Self::buttons_of(extras, index, parts.len());
+                let (_, record) = self.with_buttons(Params::new(), obj(json!({"text": part})), buttons)?;
+                ids.push(self.to_app(name, record, extras.urgent)?);
+            }
+            return Ok(ids);
+        }
         for (index, part) in parts.iter().enumerate() {
             for attempt in 1..=2 {
                 let thread = self.thread_of(name);
@@ -1361,6 +1394,10 @@ impl Bot {
             entry.extend(record);
             self.store.journal(&Value::Object(entry));
             return Ok(id);
+        }
+        if self.app_takes(name) {
+            let (_, record) = self.with_buttons(Params::new(), record, extras.buttons)?;
+            return self.to_app(name, record, extras.urgent);
         }
         for attempt in 1..=2 {
             let thread = self.thread_of(name);

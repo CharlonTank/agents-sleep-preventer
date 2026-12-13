@@ -107,22 +107,22 @@ impl Store {
 
     /// One line in the journal, written in a single call: several listeners
     /// append to it at the same time.
-    pub fn journal(&self, entry: &Value) {
-        let Ok(mut line) = serde_json::to_string(entry) else {
-            return;
-        };
+    pub fn append(&self, entry: &Value) -> std::io::Result<()> {
+        let mut line = serde_json::to_string(entry)?;
         line.push('\n');
-        if fs::create_dir_all(&self.root).is_err() {
-            return;
-        }
-        if let Ok(mut file) = OpenOptions::new()
+        fs::create_dir_all(&self.root)?;
+        OpenOptions::new()
             .append(true)
             .create(true)
             .mode(0o600)
-            .open(self.path(&["journal.jsonl"]))
-        {
-            let _ = file.write_all(line.as_bytes());
-        }
+            .open(self.path(&["journal.jsonl"]))?
+            .write_all(line.as_bytes())
+    }
+
+    /// `append` for a message Telegram already has: losing its line isn't
+    /// worth an error.
+    pub fn journal(&self, entry: &Value) {
+        let _ = self.append(entry);
     }
 
     pub fn entries(&self) -> Vec<Object> {
