@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use objc::declare::ClassDecl;
 use objc::runtime::{Class, Object, Sel, BOOL, YES};
@@ -16,6 +16,10 @@ use crate::settings::AppSettings;
 /// Minimum task duration before a "finished" notification is worth sending.
 /// Shorter tasks mean the user is probably still watching the terminal.
 pub const TASK_DONE_MIN_SECS: u64 = 45;
+
+/// A notification older than this is dropped. Hooks keep spooling while the
+/// app is closed, and reopening it a day later posted 82 of them at once.
+const STALE: Duration = Duration::from_secs(600);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SpooledNotification {
@@ -50,8 +54,14 @@ pub fn spool(title: &str, body: &str, pid: Option<u32>) {
     }
 }
 
-/// Post every spooled notification, then remove it. Called from the app's
-/// main loops (~1s cadence).
+/// Whether a notification spooled at `at` is too old to be posted. A clock
+/// set back meanwhile doesn't make it old.
+fn is_stale(at: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(at).is_ok_and(|age| age > STALE)
+}
+
+/// Post every recent spooled notification, then remove it. Called from the
+/// app's main loops (~1s cadence).
 pub fn drain_and_post() {
     let entries = match fs::read_dir(crate::runtime_dir::notifications_dir()) {
         Ok(e) => e,
@@ -61,8 +71,12 @@ pub fn drain_and_post() {
     let enabled = AppSettings::load().notifications.enabled;
     for entry in entries.filter_map(|e| e.ok()) {
         let path = entry.path();
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| is_stale(at, SystemTime::now()));
         if let Ok(content) = fs::read_to_string(&path) {
-            if enabled {
+            if enabled && !stale {
                 if let Ok(n) = serde_json::from_str::<SpooledNotification>(&content) {
                     post(&n.title, &n.body, n.pid);
                     logging::log(&format!("[notifications] Posted: {} — {}", n.title, n.body));
@@ -195,5 +209,14 @@ mod tests {
         assert_eq!(format_duration(30), "30s");
         assert_eq!(format_duration(60), "1m 00s");
         assert_eq!(format_duration(125), "2m 05s");
+    }
+
+    #[test]
+    fn notifications_spooled_while_the_app_was_closed_are_dropped() {
+        let now = SystemTime::now();
+        assert!(!is_stale(now, now));
+        assert!(!is_stale(now - STALE, now));
+        assert!(is_stale(now - STALE - Duration::from_secs(1), now));
+        assert!(!is_stale(now + Duration::from_secs(60), now));
     }
 }

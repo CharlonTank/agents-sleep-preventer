@@ -142,7 +142,7 @@ When a network drop or an API error ends an agent's turn, ASP types a "continue"
 
 ## Agent Notifications
 
-Hooks spool JSON to `runtime_dir::notifications_dir()`; the running app (menubar or agent loop) drains it every ~1-2s and posts via `NSUserNotificationCenter` (`src/notifications.rs`).
+Hooks spool JSON to `runtime_dir::notifications_dir()`; the running app (menubar or agent loop) drains it every ~1-2s and posts via `NSUserNotificationCenter` (`src/notifications.rs`). Files older than 10 min are dropped: hooks keep spooling while the app is closed.
 
 - Task finished: `cmd_stop` notifies if the PID file is older than `TASK_DONE_MIN_SECS` (45s) — shorter tasks mean the user is still watching.
 - Needs attention: Claude Code `Notification` hook → `~/.claude/hooks/agent-attention.sh` → `asp attention` (reads hook JSON on stdin, extracts `.message`). The attention marker file stores that message; `asp list` returns it as `attention_reason` and the menu shows it under the project.
