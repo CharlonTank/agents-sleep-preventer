@@ -448,6 +448,8 @@ fn a_file_goes_to_the_session_topic_with_its_caption() {
         h.bot.store.entries().last().unwrap().text("text"),
         Some("[fichier] INV-000155-octobre-2026.pdf\nINV-000155 (brouillon)")
     );
+    let path = pdf.canonicalize().unwrap();
+    assert_eq!(h.bot.store.entries().last().unwrap().text("file"), path.to_str());
 }
 
 #[test]
@@ -1096,6 +1098,27 @@ fn sending_from_a_bound_session_goes_to_the_group_without_header() {
     assert_eq!(Harness::text_of(&private), format!("<b>{}</b>\nAlice demande un achat", tag("alice-site", "")));
 }
 
+/// Another app on this machine files the owner's messages itself: no
+/// Telegram message to react or reply to.
+#[test]
+fn the_owners_messages_filed_by_another_app_are_heard() {
+    let mut h = harness();
+    let at = now();
+    for (file, text) in [("app-0002", "deuxième"), ("app-0001", "premier")] {
+        let entry = json!({
+            "at": at, "from": "owner", "message_id": null, "update_id": null, "thread_id": null,
+            "text": text, "session": "nova-studio", "how": "app", "routed_at": at,
+        });
+        h.bot.store.write(&h.bot.store.path(&["inbox", "nova-studio", &format!("{file}.json")]), &entry).unwrap();
+    }
+    h.session("nova-studio", false, json!({}));
+    h.bot.warn_stale(at + 200.0).unwrap();
+    assert!(h.last_sent().get("reply_parameters").is_none());
+    let (received, _) = h.bot.listen("nova-studio", 30).unwrap();
+    assert_eq!(received.iter().map(|e| e.text("text").unwrap()).collect::<Vec<_>>(), ["premier", "deuxième"]);
+    assert!(h.calls("setMessageReaction").is_empty());
+}
+
 #[test]
 fn a_file_goes_to_the_group_or_privately() {
     let h = harness();
@@ -1113,6 +1136,10 @@ fn a_file_goes_to_the_group_or_privately() {
         (sent[1].get("chat_id"), sent[1].get("caption").map(str::to_string)),
         (Some(OWNER.to_string().as_str()), Some(format!("{}\npour toi", tag("alice-site", ""))))
     );
+    let path = image.canonicalize().unwrap();
+    for entry in h.bot.store.entries() {
+        assert_eq!(entry.text("file"), path.to_str());
+    }
 }
 
 #[test]

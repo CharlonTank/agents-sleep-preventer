@@ -1329,7 +1329,9 @@ impl Bot {
         } else {
             format!("[fichier] {file_name}\n{caption}")
         };
-        let record = obj(json!({"text": journal_text}));
+        // The path too, so that another app reading the journal can show the file.
+        let path = file.canonicalize()?.display().to_string();
+        let record = obj(json!({"text": journal_text, "file": path}));
         if let Some((chat, group)) = self.bound_for(name, private, extras)? {
             let params = if caption.is_empty() {
                 Params::new()
