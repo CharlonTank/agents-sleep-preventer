@@ -4,6 +4,7 @@
 use super::api::{ApiError, Params};
 use super::bot::{say, Bot, API_TIMEOUT, MEDIA};
 use super::store::{Fields, Object};
+use super::text::{marked, one_line};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -54,11 +55,20 @@ enum Unheard {
 impl Bot {
     /// The message as text, and its attachments when one couldn't be
     /// downloaded for now (kept in the journal entry as `media`, for
-    /// `asp telegram fetch`).
-    pub(crate) fn describe(&self, message: &Object, update_id: i64, text: &str, speaker: &str) -> (String, Option<Value>) {
+    /// `asp telegram fetch`). What the owner didn't type themselves (another
+    /// member, a forward) is marked line by line.
+    pub(crate) fn describe(
+        &self,
+        message: &Object,
+        update_id: i64,
+        text: &str,
+        speaker: &str,
+        owner: bool,
+    ) -> (String, Option<Value>) {
         let mut lines = self.context(message, speaker);
         if !text.is_empty() {
-            lines.push(text.to_string());
+            let typed = owner && message.object("forward_origin").is_none();
+            lines.push(if typed { text.to_string() } else { marked(text, lines.is_empty()) });
         }
         let mut media = None;
         if let Err(missing) = self.attachments(message, update_id, &mut lines) {
@@ -171,7 +181,7 @@ impl Bot {
                 let name = item
                     .text("file_name")
                     .and_then(|name| Path::new(name).file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
+                    .map(|name| one_line(&name.to_string_lossy()))
                     .unwrap_or_else(|| kind.to_string());
                 let file = self.fetch(item, kind, &format!("{update_id}-{name}"))?;
                 lines.push(format!("[{kind}] {}", file.display()));

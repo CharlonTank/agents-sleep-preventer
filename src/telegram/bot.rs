@@ -21,7 +21,9 @@
 
 use super::api::{self, ApiError, Params, Relay, Telegram};
 use super::store::{now, Fields, Lock, Object, Store};
-use super::text::{address, chunks, crc32, day_and_time, display, escape, local_time, normal, stamp, tag};
+use super::text::{
+    address, chunks, crc32, day_and_time, display, escape, local_time, marked, normal, one_line, plain, stamp, tag,
+};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
@@ -747,7 +749,7 @@ impl Bot {
     /// theirs.
     pub(crate) fn speaker(&self, entry: &Object) -> String {
         match entry.text("speaker").filter(|who| !who.trim().is_empty()) {
-            Some(who) => who.to_string(),
+            Some(who) => plain(who),
             None if from_owner(entry) => self.owner(),
             None => entry.text("from").unwrap_or("?").to_string(),
         }
@@ -824,7 +826,8 @@ impl Bot {
             .map(str::to_string)
             .or_else(|| chat.and_then(|chat| self.topic_name(chat, topic)))
             .or_else(|| topic.map(|topic| say!(self, "n° {topic}", "#{topic}")));
-        match subject {
+        let group = plain(&group);
+        match subject.map(|subject| plain(&subject)) {
             Some(subject) => say!(self, "groupe {group}, sujet {subject}", "group {group}, topic {subject}"),
             None => say!(self, "groupe {group}", "group {group}"),
         }
@@ -1583,7 +1586,7 @@ impl Bot {
                         .or_else(|| origin.object("chat"))
                         .and_then(|chat| chat.text("title"))
                 })
-                .map(str::to_string)
+                .map(plain)
                 .unwrap_or_else(|| say!(self, "inconnu", "unknown"));
             return vec![say!(
                 self,
@@ -1605,7 +1608,8 @@ impl Bot {
                 quoted = rest.to_string(); // the "🟦 name" header of messages outside topics
             }
         }
-        let quoted = quoted.split_whitespace().collect::<Vec<_>>().join(" ");
+        // The quoted words can't close the quotation.
+        let quoted = one_line(&quoted).replace(['»', '"'], "”");
         if quoted.is_empty() {
             return Vec::new();
         }
@@ -2289,8 +2293,15 @@ impl Bot {
             "user_id": sender.int("id"), "message_id": message.int("message_id"),
             "update_id": update.int("update_id"),
         }));
+        let is_owner = sender.int("id").is_some() && sender.int("id") == settings.int("user_id");
         let short: String = text.chars().take(300).collect();
-        let short = if short.is_empty() { say!(self, "(pièce jointe)", "(attachment)") } else { short };
+        let short = if short.is_empty() {
+            say!(self, "(pièce jointe)", "(attachment)")
+        } else if is_owner {
+            short
+        } else {
+            marked(&short, true)
+        };
         let ignored = |base: &Object, speaker: &str, how: &str| {
             let mut entry = base.clone();
             entry.extend(obj(json!({
@@ -2334,18 +2345,13 @@ impl Bot {
             return Ok(1);
         };
         if self.for_another_bot(text.trim()) {
-            let mut entry = base.clone();
-            entry.extend(obj(json!({
-                "speaker": speaker, "how": "autre bot", "session": null,
-                "text": text.chars().take(300).collect::<String>(), "routed_at": now(),
-            })));
-            self.store.journal(&Value::Object(entry));
+            ignored(&base, &speaker, "autre bot");
             return Ok(0); // "/start@AnotherBot": neither answered nor delivered
         }
         if !edited && self.group_command(text.trim(), message, &group, chat)? {
             return Ok(0);
         }
-        let (body, media) = self.describe(message, update.int("update_id").unwrap_or(0), &text, &speaker);
+        let (body, media) = self.describe(message, update.int("update_id").unwrap_or(0), &text, &speaker, is_owner);
         let body = if edited { say!(self, "(message modifié) {body}", "(edited message) {body}") } else { body };
         base.extend(obj(json!({
             "speaker": speaker, "thread_id": null, "topic_id": topic,
@@ -2416,7 +2422,7 @@ impl Bot {
                 .unwrap_or_else(|| uid.unwrap_or(0).to_string()),
             "how": "membre en privé", "session": null, "message_id": message.int("message_id"),
             "update_id": update.int("update_id"),
-            "text": if short.is_empty() { say!(self, "(pièce jointe)", "(attachment)") } else { short },
+            "text": if short.is_empty() { say!(self, "(pièce jointe)", "(attachment)") } else { marked(&short, true) },
             "routed_at": now(),
         }));
         if first {
@@ -2500,7 +2506,7 @@ impl Bot {
             }
         };
         let update_id = update.int("update_id").unwrap_or(0);
-        let (body, media) = self.describe(message, update_id, &text, &self.owner());
+        let (body, media) = self.describe(message, update_id, &text, &self.owner(), true);
         let body = if edited { say!(self, "(message modifié) {body}", "(edited message) {body}") } else { body };
         let mut entry = obj(json!({
             "at": message.int("edit_date").or_else(|| message.int("date")),

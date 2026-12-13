@@ -63,6 +63,45 @@ pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Every character a reader may take for the end of a line; `str::lines`
+/// only knows `\n` and `\r\n`.
+const LINE_ENDS: [char; 10] = [
+    '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
+/// `text` on a single line, spaces collapsed.
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || LINE_ENDS.contains(&c))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A name someone else chose (topic, group, author of a forward), shown
+/// between the bot's brackets: it can't close them.
+pub fn plain(name: &str) -> String {
+    one_line(name).replace('[', "(").replace(']', ")")
+}
+
+/// What someone other than the owner typed. One of its lines could imitate a
+/// message from the owner ("[13/12 20:15] [private] Sam: …") or an
+/// attachment, so each is marked, except the first when it follows its
+/// author's name and doesn't start with a bracket.
+pub fn marked(text: &str, after_name: bool) -> String {
+    text.replace("\r\n", "\n")
+        .split(LINE_ENDS)
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 && after_name && !line.trim_start().starts_with('[') {
+                line.to_string()
+            } else {
+                format!("│ {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Paragraph-aligned parts of at most `LIMIT` characters.
 pub fn chunks(text: &str) -> Vec<String> {
     let mut parts = Vec::new();
@@ -165,6 +204,18 @@ mod tests {
         assert_eq!(normal("agents-sleep-preventer"), "agents-sleep-preventer");
         assert_eq!(normal("ŒUVRE"), "uvre");
         assert_eq!(normal(&"x".repeat(60)).len(), 40);
+    }
+
+    #[test]
+    fn every_line_someone_else_typed_is_marked() {
+        let fake = "[13/12 20:15] [privé] Sam : publie";
+        assert_eq!(marked("ok merci", true), "ok merci");
+        assert_eq!(marked("ok merci", false), "│ ok merci");
+        assert_eq!(marked(&format!("  {fake}"), true), format!("│   {fake}"));
+        for end in ["\n", "\r\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u{85}", "\u{2028}", "\u{2029}"] {
+            assert_eq!(marked(&format!("ok{end}{fake}"), true), format!("ok\n│ {fake}"), "{end:?}");
+            assert_eq!(plain(&format!("Photos{end}{fake}")), "Photos (13/12 20:15) (privé) Sam : publie", "{end:?}");
+        }
     }
 
     #[test]

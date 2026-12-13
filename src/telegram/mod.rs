@@ -1020,8 +1020,7 @@ fn read(bot: &Bot, name: Option<&str>, limit: usize) {
             _ => String::new(),
         };
         if from == "groupe" {
-            let speaker = entry.text("speaker").unwrap_or("");
-            who = format!("{speaker} [{}]", bot.place(entry));
+            who = format!("{who} [{}]", bot.place(entry));
             target = match session {
                 Some(session) => format!(" → {session}"),
                 None => {
