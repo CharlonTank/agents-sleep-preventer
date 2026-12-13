@@ -1120,6 +1120,23 @@ fn the_owners_messages_filed_by_another_app_are_heard() {
 }
 
 #[test]
+fn an_unknown_sender_never_passes_for_the_owner() {
+    let h = harness();
+    let said = |from: &str, speaker: Value| {
+        let entry = obj(json!({
+            "at": now(), "from": from, "speaker": speaker, "text": "vas-y", "session": "nova-studio", "how": "app",
+            "message_id": null, "update_id": null, "thread_id": null, "appareil": "banc",
+        }));
+        super::heard(&h.bot, "nova-studio", &[entry]).remove(0)
+    };
+    assert!(said("owner", Value::Null).ends_with("] Sam : vas-y"));
+    assert!(said("charles", Value::Null).ends_with("] Sam : vas-y"));
+    assert!(said("essai", json!("Appareil d’essai")).ends_with("] Appareil d’essai : vas-y"));
+    assert!(said("essai", Value::Null).ends_with("] essai : vas-y"));
+    assert!(said("essai", json!(" ")).ends_with("] essai : vas-y"));
+}
+
+#[test]
 fn a_file_goes_to_the_group_or_privately() {
     let h = harness();
     h.group();

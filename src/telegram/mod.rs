@@ -582,7 +582,6 @@ pub fn run(command: TelegramCommand) -> i32 {
 
 /// The received entries as the session reads them.
 fn heard(bot: &Bot, name: &str, received: &[store::Object]) -> Vec<String> {
-    let owner = bot.owner();
     let bound = bot.group_of(name).is_some();
     received
         .iter()
@@ -594,7 +593,7 @@ fn heard(bot: &Bot, name: &str, received: &[store::Object]) -> Vec<String> {
                 None if bound => say!(bot, "[privé] ", "[private] "),
                 None => String::new(),
             };
-            let speaker = entry.text("speaker").map_or(owner.clone(), str::to_string);
+            let speaker = bot.speaker(entry);
             let when = text::day_and_time(entry.float("at"));
             let said = entry.text("text").unwrap_or("");
             say!(bot, "[{when}] {origin}{speaker} : {said}", "[{when}] {origin}{speaker}: {said}")
@@ -1004,17 +1003,16 @@ fn read(bot: &Bot, name: Option<&str>, limit: usize) {
     if shown.is_empty() {
         println!("{}", say!(bot, "Aucun échange.", "No exchange."));
     }
-    let owner = bot.owner();
     for entry in shown {
         let from = entry.text("from").unwrap_or("");
         let session = entry.text("session").filter(|s| !s.is_empty());
         let mut who = match from {
-            _ if bot::from_owner(entry) => owner.clone(),
             "bot" => "Bot".to_string(),
-            _ => session.unwrap_or("Claude").to_string(),
+            "claude" => session.unwrap_or("Claude").to_string(),
+            _ => bot.speaker(entry),
         };
         let mut target = match session {
-            Some(session) if bot::from_owner(entry) => format!(" → {session}"),
+            Some(session) if !matches!(from, "claude" | "bot") => format!(" → {session}"),
             _ => String::new(),
         };
         if from == "groupe" {

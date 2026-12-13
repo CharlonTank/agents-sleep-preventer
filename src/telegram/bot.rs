@@ -738,6 +738,17 @@ impl Bot {
         (Some(uid) == settings.int("user_id")).then(|| self.owner())
     }
 
+    /// Who wrote a received entry. The owner only when `from` says so: an
+    /// entry filed by another app under an unknown `from` never passes for
+    /// theirs.
+    pub(crate) fn speaker(&self, entry: &Object) -> String {
+        match entry.text("speaker").filter(|who| !who.trim().is_empty()) {
+            Some(who) => who.to_string(),
+            None if from_owner(entry) => self.owner(),
+            None => entry.text("from").unwrap_or("?").to_string(),
+        }
+    }
+
     /// A call into a group; if it became a supergroup meanwhile, follows its
     /// new id. Returns (result, id).
     fn group_call(
