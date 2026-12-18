@@ -28,7 +28,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// French or English, picked once per bot from `bot.json` "language".
@@ -121,6 +121,9 @@ pub struct Bot {
     /// The owner's own app, which may take their private messages
     /// instead of Telegram (`app_takes`). None: always Telegram.
     pub(crate) private_app: Option<String>,
+    /// A file naming, one per line, the sessions whose private messages
+    /// wait in the owner's app even when it does not answer (`*`: all).
+    pub(crate) private_app_only: Option<PathBuf>,
     identity: OnceCell<(bool, String)>,
 }
 
@@ -253,6 +256,7 @@ impl Bot {
             relay,
             old_listeners,
             private_app: None,
+            private_app_only: None,
             identity: OnceCell::new(),
         }
     }
@@ -1176,23 +1180,34 @@ impl Bot {
         Ok(id)
     }
 
-    /// An urgent message always goes through Telegram; the app reads it in
-    /// the journal like any other.
-    fn app_takes(&self, name: &str, urgent: bool) -> bool {
-        !urgent && self.private_app.as_deref().is_some_and(|address| api::app_takes(address, name))
+    /// The app says whether it takes the message. When it does not answer
+    /// (stopped, restarting), a session of `private_app_only` still goes to
+    /// it, never to Telegram: the app reads the journal once it is back. An
+    /// urgent message goes to the app too, where it rings.
+    fn app_takes(&self, name: &str) -> bool {
+        let Some(address) = self.private_app.as_deref() else {
+            return false;
+        };
+        api::app_takes(address, name).unwrap_or_else(|| {
+            self.private_app_only.as_deref().is_some_and(|file| {
+                std::fs::read_to_string(file).is_ok_and(|names| {
+                    names.lines().map(str::trim).any(|line| line == "*" || line == name)
+                })
+            })
+        })
     }
 
     /// A session's private message for the owner's app: the app reads it in
     /// the journal, so a line that can't be written is an error. Its number
     /// is negative, never one of Telegram's.
-    fn to_app(&self, name: &str, record: Object) -> Result<i64> {
+    fn to_app(&self, name: &str, record: Object, urgent: bool) -> Result<i64> {
         let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
         let id = -i64::try_from(micros)?;
         let mut entry = obj(json!({
             "at": now(), "message_id": id, "from": "claude", "session": name, "thread_id": null,
         }));
         entry.extend(record);
-        if self.asleep(Some(name), now()) {
+        if !urgent && self.asleep(Some(name), now()) {
             entry.insert("silent".into(), json!(true));
         }
         self.store.append(&Value::Object(entry))?;
@@ -1325,11 +1340,11 @@ impl Bot {
         }
         let mut ids = Vec::new();
         let parts = chunks(text.trim());
-        if self.app_takes(name, extras.urgent) {
+        if self.app_takes(name) {
             for (index, part) in parts.iter().enumerate() {
                 let buttons = Self::buttons_of(extras, index, parts.len());
                 let (_, record) = self.with_buttons(Params::new(), obj(json!({"text": part})), buttons)?;
-                ids.push(self.to_app(name, record)?);
+                ids.push(self.to_app(name, record, extras.urgent)?);
             }
             return Ok(ids);
         }
@@ -1412,9 +1427,9 @@ impl Bot {
             self.store.journal(&Value::Object(entry));
             return Ok(id);
         }
-        if self.app_takes(name, extras.urgent) {
+        if self.app_takes(name) {
             let (_, record) = self.with_buttons(Params::new(), record, extras.buttons)?;
-            return self.to_app(name, record);
+            return self.to_app(name, record, extras.urgent);
         }
         for attempt in 1..=2 {
             let thread = self.thread_of(name);

@@ -156,9 +156,10 @@ fn agent() -> ureq::Agent {
 }
 
 /// Whether the owner's own app at `address` takes this session's private
-/// messages instead of Telegram (`GET address/session`): only when it
-/// answers exactly "oui". No answer, an error, anything else: Telegram.
-pub(crate) fn app_takes(address: &str, session: &str) -> bool {
+/// messages instead of Telegram (`GET address/session`): Some(true) only when
+/// it answers exactly "oui", Some(false) for any other answer, None when it
+/// does not answer at all (stopped, restarting, an error, not an address).
+pub(crate) fn app_takes(address: &str, session: &str) -> Option<bool> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(APP_TIMEOUT))
         .proxy(None)
@@ -168,7 +169,7 @@ pub(crate) fn app_takes(address: &str, session: &str) -> bool {
         .call()
         .ok()
         .and_then(|response| response.into_body().with_config().limit(16).read_to_string().ok())
-        .is_some_and(|answer| answer == "oui")
+        .map(|answer| answer == "oui")
 }
 
 pub struct HttpTelegram {

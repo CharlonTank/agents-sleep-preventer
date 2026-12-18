@@ -184,6 +184,9 @@ pub(crate) struct TelegramSettings {
     relay_keychain_service: Option<String>,
     /// Asked before each private message to the owner: `GET private_app/NAME`.
     private_app: Option<String>,
+    /// A file of session names (`*`: all) whose private messages wait in the
+    /// owner's app even when it does not answer, instead of going to Telegram.
+    private_app_only: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
@@ -500,6 +503,7 @@ fn open_bot() -> Result<Bot> {
         Box::new(move || running_listeners(&code, &|pid, session| listener_build(&sessions, pid, session)).0),
     );
     bot.private_app = settings.private_app;
+    bot.private_app_only = settings.private_app_only.as_deref().map(expand);
     Ok(bot)
 }
 

@@ -1928,7 +1928,7 @@ fn the_owners_app_takes_files_with_their_path() {
 }
 
 #[test]
-fn urgent_messages_stay_on_telegram_without_asking_the_owners_app() {
+fn urgent_messages_ring_in_the_owners_app_and_skip_telegram() {
     let mut h = harness();
     let (address, paths) = app(TAKES);
     h.bot.private_app = Some(address);
@@ -1936,11 +1936,41 @@ fn urgent_messages_stay_on_telegram_without_asking_the_owners_app() {
     let pdf = h.dir.path().join("rapport.pdf");
     std::fs::write(&pdf, b"%PDF").unwrap();
     let urgent = Extras { urgent: true, ..Extras::default() };
-    assert!(h.bot.send_with("La prod est tombée.", "fable", false, urgent).unwrap()[0] > 0);
+    assert!(h.bot.send_with("La prod est tombée.", "fable", false, urgent).unwrap()[0] < 0);
     assert!(h.last_entry().get("silent").is_none());
-    assert!(h.bot.send_document(&pdf, "fable", "", false, urgent).unwrap() > 0);
-    assert_eq!((h.sent().len(), h.calls("sendDocument").len()), (1, 1));
-    assert!(paths.try_iter().next().is_none());
+    assert!(h.bot.send_document(&pdf, "fable", "", false, urgent).unwrap() < 0);
+    assert!(h.last_entry().get("silent").is_none());
+    assert!(h.tg.borrow().calls.is_empty());
+    assert_eq!(paths.try_iter().count(), 2);
+}
+
+#[test]
+fn when_the_owners_app_does_not_answer_its_listed_sessions_still_wait_there() {
+    let closed = {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/seule", server.local_addr().unwrap())
+    };
+    for (listed, takes) in [("*\n", true), ("autre\nfable\n", true), ("autre\n", false)] {
+        let mut h = harness();
+        let only = h.dir.path().join("app-seule");
+        std::fs::write(&only, listed).unwrap();
+        h.bot.private_app = Some(closed.clone());
+        h.bot.private_app_only = Some(only);
+        let id = h.bot.send("Bonjour", "fable", false).unwrap()[0];
+        assert_eq!(id < 0, takes, "{listed:?}");
+        assert_eq!(h.sent().len(), usize::from(!takes), "{listed:?}");
+    }
+}
+
+#[test]
+fn a_clear_no_from_the_owners_app_beats_its_list() {
+    let mut h = harness();
+    let only = h.dir.path().join("app-seule");
+    std::fs::write(&only, "*\n").unwrap();
+    h.bot.private_app = Some(app("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnon").0);
+    h.bot.private_app_only = Some(only);
+    assert!(h.bot.send("Bonjour", "fable", false).unwrap()[0] > 0);
+    assert_eq!(h.sent().len(), 1);
 }
 
 #[test]
