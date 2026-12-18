@@ -1520,6 +1520,30 @@ fn a_named_topic_is_created_once() {
 }
 
 #[test]
+fn the_general_topic_is_the_groups_own_never_a_new_one() {
+    let h = harness();
+    h.group();
+    // A topic created under that name before: its messages still show it,
+    // but « Général » means the group's own.
+    h.dispatch(in_topic(1, "x", 296, json!({"reply_to_message": {"forum_topic_created": {"name": "Général"}}})));
+    assert_eq!(h.group_topics(), json!({"296": "Général"}));
+    h.inbox("alice-site");
+    for name in ["Général", "  general ", "GÉNÉRAL"] {
+        h.bot.send_with("Ici", "alice-site", false, topic(name)).unwrap();
+        assert!(h.last_sent().get("message_thread_id").is_none(), "{name}");
+    }
+    let pdf = h.dir.path().join("rapport.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    h.bot.send_document(&pdf, "alice-site", "", false, topic("Général")).unwrap();
+    assert!(h.calls("sendDocument")[0].get("message_thread_id").is_none());
+    assert!(h.topics_created().is_empty());
+    let last = h.last_entry();
+    assert_eq!((last.int("topic_id"), last.text("topic")), (None, None));
+    h.bot.send_with("Ailleurs", "alice-site", false, topic("Généralités")).unwrap();
+    assert_eq!(h.topics_created().len(), 1);
+}
+
+#[test]
 fn a_deleted_named_topic_is_created_again() {
     let h = harness();
     h.group();

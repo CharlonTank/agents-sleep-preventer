@@ -173,6 +173,13 @@ fn topic_key(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// The topic every forum group starts with ("General", « Général »). It
+/// has no number: what is sent without `message_thread_id` lands there, so a
+/// topic is never created under that name.
+fn general_topic(name: &str) -> bool {
+    normal(name) == "general"
+}
+
 /// Telegram's answer for a topic that was deleted.
 fn topic_gone(error: &ApiError) -> bool {
     error.mentions(&["thread not found", "topic_deleted", "topic_id_invalid", "topic not found"])
@@ -905,7 +912,8 @@ impl Bot {
     }
 
     /// A send into the group (`document`: uploaded with it): in the topic
-    /// named `subject` (created when missing, again when deleted), otherwise
+    /// named `subject` (created when missing, again when deleted; the general
+    /// one for its name), otherwise
     /// in its last message's topic (deleted topic: the general one). Returns
     /// (result, id, topic).
     fn group_send(
@@ -918,6 +926,10 @@ impl Bot {
         document: Option<&Path>,
     ) -> Result<(Value, i64, Option<i64>)> {
         let timeout = if document.is_some() { UPLOAD_TIMEOUT } else { API_TIMEOUT };
+        if subject.is_some_and(general_topic) {
+            let (result, chat) = self.group_call(method, chat, params, timeout, document)?;
+            return Ok((result, chat, None));
+        }
         if let Some(subject) = subject {
             let (mut topic, mut chat) = self.open_topic(chat, group, subject)?;
             let mut retried = false;
