@@ -28,6 +28,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -93,6 +94,9 @@ pub struct Notice {
     pub session: Option<String>,
     /// A group (or a member's private chat) instead of the owner's chat.
     pub chat: Option<i64>,
+    /// Answers nothing the owner typed in Telegram: their app shows it
+    /// when it takes this session's private messages.
+    pub app: bool,
 }
 
 pub struct Route {
@@ -1197,9 +1201,10 @@ impl Bot {
         })
     }
 
-    /// A session's private message for the owner's app: the app reads it in
-    /// the journal, so a line that can't be written is an error. Its number
-    /// is negative, never one of Telegram's.
+    /// A private message for the owner's app, from a session or from the bot
+    /// about it (`from` in `record`): the app reads it in the journal, so a
+    /// line that can't be written is an error. Its number is negative, never
+    /// one of Telegram's.
     fn to_app(&self, name: &str, record: Object, urgent: bool) -> Result<i64> {
         let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
         let id = -i64::try_from(micros)?;
@@ -1471,6 +1476,12 @@ impl Bot {
     /// A message from the bot itself (question, state, alert), without a
     /// session header; to the owner, or into the group `notice.chat`.
     pub fn notify(&self, text: &str, notice: Notice) -> Result<i64> {
+        let record = obj(json!({"from": "bot", "session": notice.session, "text": text}));
+        if let Some(name) = notice.session.as_deref().filter(|_| notice.app && notice.chat.is_none()) {
+            if self.app_takes(name) {
+                return self.to_app(name, record, false);
+            }
+        }
         let mut params = Params::new().set("text", text);
         if let Some(reply_to) = notice.reply_to {
             params = params.json(
@@ -1481,7 +1492,6 @@ impl Bot {
         if let Some(markup) = &notice.markup {
             params = params.json("reply_markup", markup);
         }
-        let record = obj(json!({"from": "bot", "session": notice.session, "text": text}));
         if let Some(chat) = notice.chat {
             let params = match notice.thread {
                 Some(thread) => params.set("message_thread_id", thread),
@@ -2651,27 +2661,27 @@ impl Bot {
     }
 
     /// Once per message: tell the owner when its session hasn't taken it
-    /// after 3 min.
+    /// after 3 min. Only for their own messages and a group's: what another
+    /// session or asp itself wrote is not theirs to follow.
     pub(crate) fn warn_stale(&self, at: f64) -> Result<()> {
         let marks = self.store.path(&["prevenus"]);
-        if let Ok(read) = std::fs::read_dir(&marks) {
-            for mark in read.filter_map(|e| e.ok()) {
-                let old = mark
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                    .is_some_and(|m| at - m.as_secs_f64() > 86400.0);
-                if old {
-                    let _ = std::fs::remove_file(mark.path());
-                }
-            }
-        }
         let Ok(read) = std::fs::read_dir(self.store.path(&["inbox"])) else {
             return Ok(());
         };
+        let folders: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        // A mark lasts as long as its message waits.
+        let waiting: HashSet<OsString> = folders
+            .iter()
+            .flat_map(|folder| self.store.json_files(folder))
+            .filter_map(|file| file.file_name().map(OsString::from))
+            .collect();
+        if let Ok(read) = std::fs::read_dir(&marks) {
+            for mark in read.filter_map(|e| e.ok()).filter(|mark| !waiting.contains(&mark.file_name())) {
+                let _ = std::fs::remove_file(mark.path());
+            }
+        }
         let known = self.sessions();
-        for folder in read.filter_map(|e| e.ok().map(|e| e.path())) {
+        for folder in folders {
             let Some(name) = folder.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
@@ -2690,7 +2700,8 @@ impl Bot {
                     continue;
                 };
                 let routed = entry.get("routed_at").and_then(Value::as_f64).unwrap_or(at);
-                if at - routed < STALE {
+                let followed = from_owner(&entry) || entry.text("from") == Some("groupe");
+                if !followed || at - routed < STALE {
                     continue;
                 }
                 std::fs::create_dir_all(&marks)?;
@@ -2707,7 +2718,7 @@ impl Bot {
                             "⏳ {who} n’écoute pas en ce moment : le message de {speaker} dans le groupe « {group} » ({when}) l’attend, elle le lira dès qu’elle écoutera.",
                             "⏳ {who} isn't listening right now: {speaker}'s message in group \"{group}\" ({when}) waits for it, it will read it as soon as it listens."
                         ),
-                        Notice { session: Some(name.clone()), ..Notice::default() },
+                        Notice { session: Some(name.clone()), app: true, ..Notice::default() },
                     );
                     self.tell_group_absent(&entry, &name, at);
                     continue;
@@ -2722,6 +2733,7 @@ impl Bot {
                         thread: known.get(&name).and_then(|d| d.int("thread_id")),
                         reply_to: entry.int("message_id"),
                         session: Some(name.clone()),
+                        app: true,
                         ..Notice::default()
                     },
                 );

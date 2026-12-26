@@ -644,6 +644,49 @@ fn an_absent_session_is_reported_once() {
 }
 
 #[test]
+fn a_waiting_message_is_not_reported_again_the_next_day() {
+    let mut h = harness();
+    h.session("nova-studio", false, json!({}));
+    h.dispatch(message(1, 110, "nova: tu es là ?", json!({})));
+    let marks = || std::fs::read_dir(h.bot.store.path(&["prevenus"])).unwrap().count();
+    for days in 0..3 {
+        h.bot.warn_stale(now() + 200.0 + f64::from(days) * 90_000.0).unwrap();
+        assert_eq!(marks(), 1);
+    }
+    assert_eq!(h.sent().iter().filter(|p| Harness::text_of(p).starts_with('⏳')).count(), 1);
+    h.bot.take("nova-studio");
+    h.bot.warn_stale(now()).unwrap();
+    assert_eq!(marks(), 0);
+}
+
+/// A message another program filed for a session, waiting for 200 s when
+/// `warn_stale(now() + 200.0)` looks.
+fn waiting_from(h: &Harness, from: &str) {
+    let entry = json!({
+        "at": now(), "from": from, "speaker": "La session fable", "message_id": null, "update_id": null,
+        "thread_id": null, "text": "coucou", "session": "nova-studio", "how": "session", "routed_at": now(),
+    });
+    h.bot.store.write(&h.bot.store.path(&["inbox", "nova-studio", &format!("app-{from}.json")]), &entry).unwrap();
+}
+
+#[test]
+fn an_absent_session_is_not_reported_for_what_the_owner_did_not_write() {
+    let mut h = harness();
+    h.session("nova-studio", false, json!({}));
+    for from in ["session", "essai", "invite", "asp"] {
+        waiting_from(&h, from);
+    }
+    h.bot.warn_stale(now() + 200.0).unwrap();
+    assert!(h.tg.borrow().calls.is_empty());
+    assert!(h.bot.store.entries().is_empty());
+    assert_eq!(h.inbox("nova-studio").len(), 4);
+    // Theirs, among the others, still counts.
+    waiting_from(&h, "charles");
+    h.bot.warn_stale(now() + 200.0).unwrap();
+    assert_eq!(h.sent().iter().filter(|p| Harness::text_of(p).starts_with('⏳')).count(), 1);
+}
+
+#[test]
 fn an_unreadable_update_does_not_block_the_next_ones() {
     let mut h = harness();
     h.live("nova-studio");
@@ -1942,6 +1985,49 @@ fn urgent_messages_ring_in_the_owners_app_and_skip_telegram() {
     assert!(h.last_entry().get("silent").is_none());
     assert!(h.tg.borrow().calls.is_empty());
     assert_eq!(paths.try_iter().count(), 2);
+}
+
+#[test]
+fn an_absent_session_is_reported_in_the_owners_app() {
+    let mut h = harness();
+    h.session("nova-studio", false, json!({}));
+    h.group();
+    h.session("alice-site", false, json!({}));
+    h.dispatch(message(1, 110, "nova: tu es là ?", json!({})));
+    h.dispatch(alice(2, 70, "tu es là ?"));
+    let (address, paths) = app(TAKES);
+    h.bot.private_app = Some(address);
+    h.night();
+    let before = h.sent().len();
+    h.bot.warn_stale(now() + 200.0).unwrap();
+    h.bot.warn_stale(now() + 400.0).unwrap();
+    // Only the group still hears from Telegram.
+    let sent = h.sent().split_off(before);
+    assert_eq!(sent.iter().map(|p| p.get("chat_id").unwrap().to_string()).collect::<Vec<_>>(), [GROUP.to_string()]);
+    let entries = h.bot.store.entries();
+    let mut told: Vec<&Object> = entries.iter().filter(|e| e.text("text").is_some_and(|t| t.starts_with('⏳'))).collect();
+    told.sort_by_key(|e| e.text("session"));
+    assert_eq!(told.iter().map(|e| e.text("session").unwrap()).collect::<Vec<_>>(), ["alice-site", "nova-studio"]);
+    for entry in &told {
+        assert_eq!(entry.text("from"), Some("bot"));
+        assert!(entry.int("message_id").unwrap() < 0);
+    }
+    // At night, silent for Alice's message; the owner has just written to
+    // nova-studio, so they are awake for it.
+    assert_eq!(told.iter().map(|e| e.flag("silent")).collect::<Vec<_>>(), [true, false]);
+    let mut asked: Vec<String> = paths.try_iter().collect();
+    asked.sort();
+    assert_eq!(asked, ["/seule/alice-site", "/seule/nova-studio"]);
+}
+
+#[test]
+fn an_absent_session_is_reported_on_telegram_when_the_owners_app_declines() {
+    let mut h = harness();
+    h.session("nova-studio", false, json!({}));
+    h.dispatch(message(1, 110, "nova: tu es là ?", json!({})));
+    h.bot.private_app = Some(app("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnon").0);
+    h.bot.warn_stale(now() + 200.0).unwrap();
+    assert!(Harness::text_of(&h.last_sent()).starts_with('⏳'));
 }
 
 #[test]
