@@ -280,6 +280,9 @@ pub struct AppSettings {
     pub notifications: NotificationSettings,
     #[serde(default)]
     pub auto_resume: AutoResumeSettings,
+    /// No menu bar icon (macOS): the app is opened again to reach its menu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_menu_icon: bool,
 }
 
 fn default_true() -> bool {
@@ -535,6 +538,17 @@ mod tests {
         let saved = serde_json::to_string(&settings).unwrap();
         let loaded: AppSettings = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded.sleep_prevention.low_battery_sleep, None);
+    }
+
+    #[test]
+    fn test_menu_icon_is_shown_unless_hidden() {
+        let mut settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.hide_menu_icon);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("menu_icon"));
+
+        settings.hide_menu_icon = true;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<AppSettings>(&saved).unwrap().hide_menu_icon);
     }
 
     #[test]

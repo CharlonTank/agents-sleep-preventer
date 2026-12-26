@@ -116,6 +116,8 @@ struct InstanceList {
     var lowBattery: Bool = false
     /// Claude Code profiles and their accounts.
     var profiles: [ProfileInfo] = []
+    /// Shown in the menu bar; nil when the list couldn't be read.
+    var menuIcon: Bool? = nil
 
     static let empty = InstanceList(
         agents: [], activeCount: 0, hooksInstalled: true, sleepDisabled: false,
@@ -127,7 +129,7 @@ struct InstanceList {
             sleepDisabled: sleepDisabled, manualEnabled: manualEnabled,
             force: value, thermalWarning: thermalWarning, sleepBy: sleepBy,
             autoResume: autoResume, bedtime: bedtime, lowBatterySleep: lowBatterySleep,
-            lowBattery: lowBattery, profiles: profiles)
+            lowBattery: lowBattery, profiles: profiles, menuIcon: menuIcon)
     }
 
     func agents(in state: AgentState) -> [AgentInstance] {
@@ -1062,6 +1064,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionsWindow: NSWindow?
     private var permissionsTimer: Timer?
     private var lastAccessibilityGranted = false
+    /// The popover is about to open from a hidden icon.
+    private var isReopening = false
     private var isInstalling = false
     private var isUninstalling = false
     private var statusRefreshTimer: Timer?
@@ -1098,6 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = item
 
+        popover.delegate = self
         popover.contentViewController = popoverController
         popover.behavior = isPreview ? .applicationDefined : .transient
         popover.animates = true
@@ -1164,6 +1169,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The app opened again (Finder, Spotlight) while its icon is hidden: the
+    /// icon and its popover, until that one closes.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard latestList.menuIcon == false, !popover.isShown else { return true }
+        isReopening = true
+        updateStatusVisibility()
+        // Once the menu bar has made room for the icon it hangs from.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            self.showPopover()
+            self.isReopening = false
+            self.refreshMenu()
+        }
+        return false
+    }
+
+    private func updateStatusVisibility() {
+        guard let shown = latestList.menuIcon else { return }
+        let visible = shown || popover.isShown || isReopening
+        if statusItem?.isVisible != visible {
+            statusItem?.isVisible = visible
+        }
+    }
+
     @objc private func togglePopover(_ sender: NSStatusBarButton) {
         if popover.isShown {
             popover.performClose(sender)
@@ -1190,6 +1218,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleAutoResume() {
         runSettingCommand(["auto-resume", latestList.autoResume ? "off" : "on"])
+    }
+
+    @objc private func toggleMenuIcon() {
+        guard latestList.menuIcon != false else {
+            runSettingCommand(["menu-icon", "on"])
+            return
+        }
+        popover.performClose(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Hide ASP from the menu bar?"
+        alert.informativeText = "It keeps working as before. To reach this menu, or see that an update is available, open Agent Session Pilot again from Applications or Spotlight."
+        alert.addButton(withTitle: "Hide")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        runSettingCommand(["menu-icon", "off"])
     }
 
     private static let bedtimeChoices = ["22:00", "23:00", "00:00", "01:00", "02:00", "03:00"]
@@ -1539,6 +1583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         latestList = list
         updateStatusTitle(with: list)
+        updateStatusVisibility()
         if updatePopover && popover.isShown {
             popoverController.render(list)
             popover.contentSize = popoverController.preferredContentSize
@@ -1617,7 +1662,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sleepDisabled: sleepDisabled, manualEnabled: manualEnabled,
             force: force, thermalWarning: thermalWarning, sleepBy: sleepBy,
             autoResume: autoResume, bedtime: bedtime, lowBatterySleep: lowBatterySleep,
-            lowBattery: lowBattery, profiles: profiles)
+            lowBattery: lowBattery, profiles: profiles,
+            menuIcon: (json["menu_icon"] as? NSNumber)?.boolValue)
     }
 
     private func parseAgents(from json: [String: Any]) -> [AgentInstance] {
@@ -1794,6 +1840,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(autoResume)
         menu.addItem(bedtimeMenuItem())
         menu.addItem(lowBatteryMenuItem())
+        let menuIcon = NSMenuItem(
+            title: "Show in Menu Bar",
+            action: #selector(toggleMenuIcon),
+            keyEquivalent: ""
+        )
+        menuIcon.target = self
+        menuIcon.state = latestList.menuIcon == false ? .off : .on
+        menu.addItem(menuIcon)
         menu.addItem(.separator())
 
         let issue = NSMenuItem(
@@ -2714,6 +2768,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = message
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+}
+
+extension AppDelegate: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        updateStatusVisibility()
     }
 }
 

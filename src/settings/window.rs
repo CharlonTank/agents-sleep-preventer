@@ -1105,13 +1105,14 @@ pub fn show_settings() -> Option<AppSettings> {
     if let Some(ref mut settings) = result {
         // The window only edits whether sleep prevention is enabled; keep
         // whatever the menu set while it was open (force override, time
-        // limit, bedtime, low battery, auto-resume).
+        // limit, bedtime, low battery, auto-resume, menu bar icon).
         let saved = AppSettings::load();
         settings.sleep_prevention = SleepPreventionSettings {
             enabled: settings.sleep_prevention.enabled,
             ..saved.sleep_prevention
         };
         settings.auto_resume = saved.auto_resume;
+        settings.hide_menu_icon = saved.hide_menu_icon;
         if let Err(e) = settings.save() {
             crate::logging::log(&format!("[settings] Failed to save settings: {}", e));
         }

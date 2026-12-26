@@ -173,6 +173,9 @@ enum Commands {
     /// Type "continue" into agents cut off by a network drop: on | off
     /// (prints the current setting when omitted)
     AutoResume { state: Option<String> },
+    /// Show ASP in the menu bar: on | off (prints the current setting when
+    /// omitted). Hidden, open the app again to reach its menu
+    MenuIcon { state: Option<String> },
     /// Run background agent (dictation + permissions, no UI)
     Agent,
     /// Run native menu bar app
@@ -277,6 +280,7 @@ fn main() -> Result<()> {
         Commands::Attention => cmd_attention()?,
         Commands::Interrupted => cmd_interrupted()?,
         Commands::AutoResume { state } => cmd_auto_resume(state)?,
+        Commands::MenuIcon { state } => cmd_menu_icon(state)?,
         Commands::Agent => cmd_agent()?,
         Commands::Menubar => cmd_menubar()?,
         Commands::Force { mode, within } => cmd_force(mode, within)?,
@@ -2099,14 +2103,29 @@ fn cmd_interrupted() -> Result<()> {
     sync_sleep_state("hook-interrupted", sleep_prevention_enabled_from_settings())
 }
 
+fn on_or_off(state: &str) -> Result<bool> {
+    match state {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => anyhow::bail!("Unknown state \"{}\": use on or off", other),
+    }
+}
+
+/// The menu bar app reads it in `asp list`, every 2 s.
+fn cmd_menu_icon(state: Option<String>) -> Result<()> {
+    let mut app_settings = settings::AppSettings::load();
+    if let Some(state) = state {
+        app_settings.hide_menu_icon = !on_or_off(&state)?;
+        app_settings.save().map_err(anyhow::Error::msg)?;
+    }
+    println!("Menu bar icon: {}", if app_settings.hide_menu_icon { "off" } else { "on" });
+    Ok(())
+}
+
 fn cmd_auto_resume(state: Option<String>) -> Result<()> {
     let mut app_settings = settings::AppSettings::load();
     if let Some(state) = state {
-        app_settings.auto_resume.enabled = match state.as_str() {
-            "on" => true,
-            "off" => false,
-            other => anyhow::bail!("Unknown state \"{}\": use on or off", other),
-        };
+        app_settings.auto_resume.enabled = on_or_off(&state)?;
         app_settings.save().map_err(anyhow::Error::msg)?;
     }
     println!(
@@ -2514,6 +2533,7 @@ fn cmd_list() -> Result<()> {
         "low_battery_sleep": prevention.low_battery_sleep,
         "low_battery": on_low_battery(prevention.low_battery_sleep),
         "auto_resume": app_settings.auto_resume.enabled,
+        "menu_icon": !app_settings.hide_menu_icon,
         "thermal_warning": check_thermal_warning(),
     });
     println!("{}", payload);
@@ -4279,8 +4299,9 @@ fn cmd_agent() -> Result<()> {
         }
 
         // At startup: an `asp` on the PATH left as a copy by an older
-        // install becomes a link that follows the app's updates.
-        if tick_counter == 1 && Path::new("/usr/local/bin/asp").exists() {
+        // install, or as a link to an app since moved, becomes a link that
+        // follows the app's updates.
+        if tick_counter == 1 && installed(Path::new("/usr/local/bin/asp")) {
             match sync_installed_cli() {
                 Ok(true) => logging::log("[cli] /usr/local/bin/asp now links to the app"),
                 Ok(false) => {}
@@ -4421,6 +4442,12 @@ fn ask_yes_no(prompt: &str) -> bool {
         .trim()
         .to_lowercase();
     answer.is_empty() || answer == "y" || answer == "yes"
+}
+
+/// Whether something is at this path, even a link to nothing (`exists`
+/// follows links, so a broken one was never repaired).
+fn installed(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// Puts `asp` on the PATH as links to the app's binary, so the command
@@ -5729,6 +5756,15 @@ hooks = false
         assert!(!updated.contains("/tmp/asp-sleep.sh"));
         assert!(updated.contains("command: \"/tmp/existing.sh\""));
         assert!(updated.contains("model:\n  provider: openrouter"));
+    }
+
+    #[test]
+    fn a_broken_command_link_still_counts_as_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("asp");
+        assert!(!installed(&link));
+        std::os::unix::fs::symlink(dir.path().join("moved.app/asp"), &link).unwrap();
+        assert!(!link.exists() && installed(&link));
     }
 
     #[test]

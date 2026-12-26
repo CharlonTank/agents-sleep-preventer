@@ -171,6 +171,10 @@ Two safety nets, set from the menu's **…** button, put the Mac to sleep even w
 - **Nightly Sleep** (off by default): every night from the time you choose, the Mac goes to sleep the first time nobody is using it (no input for a minute and no video playing), even when forced awake. Agents can't keep it awake again until you come back. `asp bedtime 2:00`, `asp bedtime off`.
 - **Sleep on Low Battery** (10% by default): on battery at or below that charge, agents no longer keep the Mac awake, and it goes to sleep as soon as nobody is using it instead of draining to zero. `asp low-battery 15`, `asp low-battery off`.
 
+### Hiding the Menu Bar Icon (macOS)
+
+Untick **Show in Menu Bar** in the menu's **…** button, or run `asp menu-icon off`: everything keeps working, without the icon. Open Agent Session Pilot again (Applications or Spotlight) to reach its menu, or run `asp menu-icon on`.
+
 ### Auto-Resume After Network Drops (macOS)
 
 On a train or a flaky Wi-Fi, an agent's turn can end on a network error and the work stalls until you type "continue". Agent Session Pilot does it for you:
@@ -210,6 +214,7 @@ asp cleanup    # Clean up after interrupts
 asp auto-resume on|off  # Type "continue" after a network drop (macOS)
 asp bedtime 2:00|off    # Sleep every night from this time, agents or not (macOS)
 asp low-battery 10|off  # Sleep on battery at or below this charge (macOS)
+asp menu-icon on|off    # Show ASP in the menu bar (macOS)
 asp telegram setup      # Connect your own Telegram bot (macOS)
 asp monitor status      # RAM of each Claude Code session, memory and disk (macOS)
 asp workshop            # Open your named sessions in iTerm, from config.toml (macOS)
