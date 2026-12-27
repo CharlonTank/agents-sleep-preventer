@@ -14,6 +14,7 @@ mod runtime_dir;
 mod monitor;
 mod settings;
 mod telegram;
+mod update;
 mod workshop;
 
 use anyhow::{Context, Result};
@@ -176,6 +177,12 @@ enum Commands {
     /// Show ASP in the menu bar: on | off (prints the current setting when
     /// omitted). Hidden, open the app again to reach its menu
     MenuIcon { state: Option<String> },
+    /// Install the latest version and restart the app, without a window
+    Update {
+        /// Only print the installed and available versions, as JSON
+        #[arg(long)]
+        check: bool,
+    },
     /// Run background agent (dictation + permissions, no UI)
     Agent,
     /// Run native menu bar app
@@ -281,6 +288,7 @@ fn main() -> Result<()> {
         Commands::Interrupted => cmd_interrupted()?,
         Commands::AutoResume { state } => cmd_auto_resume(state)?,
         Commands::MenuIcon { state } => cmd_menu_icon(state)?,
+        Commands::Update { check } => update::cmd_update(check)?,
         Commands::Agent => cmd_agent()?,
         Commands::Menubar => cmd_menubar()?,
         Commands::Force { mode, within } => cmd_force(mode, within)?,

@@ -1078,11 +1078,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var inactiveIndex = 0
     private let statusRefreshInterval: TimeInterval = 2.0
     private let isPreview = ProcessInfo.processInfo.environment["ASP_UI_PREVIEW"] == "1"
-    private lazy var updaterController = SPUStandardUpdaterController(
-        startingUpdater: true,
-        updaterDelegate: nil,
-        userDriverDelegate: self
+    private lazy var updateDriver = UpdateDriver(windowsDelegate: self)
+    private lazy var updater = SPUUpdater(
+        hostBundle: .main,
+        applicationBundle: .main,
+        userDriver: updateDriver,
+        delegate: updateDriver
     )
+    private static let dataDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/AgentsSleepPreventer")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
@@ -1149,7 +1153,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        _ = updaterController
+        do {
+            try updater.start()
+        } catch {
+            NSLog("Failed to start the updater: \(error)")
+        }
         startAgent()
         registerHotKeys()
         refreshMenu()
@@ -1371,8 +1379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openDictationHistory() {
         popover.performClose(nil)
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/AgentsSleepPreventer")
+        let dir = Self.dataDirectory
         let file = dir.appendingPathComponent("dictation-history.txt")
         if !FileManager.default.fileExists(atPath: file.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1570,6 +1577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             repeats: true
         ) { [weak self] _ in
             self?.refreshMenu(updatePopover: false)
+            self?.takeUpdateRequest()
         }
         statusRefreshTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -1898,7 +1906,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showPendingUpdate() {
         popover.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
-        updaterController.checkForUpdates(nil)
+        updater.checkForUpdates()
+    }
+
+    /// `asp update` (src/update.rs) leaves a request file and waits for the
+    /// new version to run, or for the reason why it won't.
+    private func takeUpdateRequest() {
+        let files = FileManager.default
+        let request = Self.dataDirectory.appendingPathComponent("update-request")
+        guard let attributes = try? files.attributesOfItem(atPath: request.path) else { return }
+        try? files.removeItem(at: request)
+        // Left by a command that gave up, while the app was closed.
+        guard let asked = attributes[.modificationDate] as? Date,
+            asked.timeIntervalSinceNow > -30
+        else { return }
+        popover.performClose(nil)
+        updateDriver.installWithoutWindows(updater) { reason in
+            let failure = Self.dataDirectory.appendingPathComponent("update-failure")
+            try? reason.write(to: failure, atomically: true, encoding: .utf8)
+        }
     }
 
     @objc private func checkForUpdates(_ sender: Any?) {
@@ -1908,7 +1934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // after the feed check returns) keeps the update window from opening
         // behind everything — which looked like the first click did nothing.
         NSApp.activate(ignoringOtherApps: true)
-        updaterController.checkForUpdates(sender)
+        updater.checkForUpdates()
     }
 
     private func previewList() -> InstanceList {
@@ -2774,6 +2800,164 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         updateStatusVisibility()
+    }
+}
+
+/// Sparkle's own windows, except while `asp update` installs: each question
+/// then gets "install" and nothing is shown.
+final class UpdateDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
+    private let windows: SPUStandardUserDriver
+    /// Answers Sparkle's open question, such as an update found by a
+    /// background check and waiting behind the popover's badge.
+    private var answer: ((SPUUserUpdateChoice) -> Void)?
+    /// Set while installing without windows; told why it failed.
+    private var onFailure: ((String) -> Void)?
+
+    init(windowsDelegate: SPUStandardUserDriverDelegate) {
+        windows = SPUStandardUserDriver(hostBundle: .main, delegate: windowsDelegate)
+    }
+
+    func installWithoutWindows(_ updater: SPUUpdater, onFailure: @escaping (String) -> Void) {
+        self.onFailure = onFailure
+        guard updater.sessionInProgress else {
+            updater.checkForUpdates()
+            return
+        }
+        let answer = self.answer
+        windows.dismissUpdateInstallation()
+        answer?(.install)
+    }
+
+    private func fail(_ error: Error) {
+        onFailure?(error.localizedDescription)
+        onFailure = nil
+    }
+
+    /// Asks the user, or answers for them. Sparkle takes one answer only,
+    /// and the windows keep theirs after `installWithoutWindows` gave it.
+    private func ask(
+        _ reply: @escaping (SPUUserUpdateChoice) -> Void,
+        inWindow show: (@escaping (SPUUserUpdateChoice) -> Void) -> Void
+    ) {
+        guard onFailure == nil else {
+            reply(.install)
+            return
+        }
+        var answered = false
+        let once: (SPUUserUpdateChoice) -> Void = { [weak self] choice in
+            guard !answered else { return }
+            answered = true
+            self?.answer = nil
+            reply(choice)
+        }
+        answer = once
+        show(once)
+    }
+
+    func updater(
+        _ updater: SPUUpdater,
+        didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+        error: Error?
+    ) {
+        if let error { fail(error) }
+    }
+
+    func show(
+        _ request: SPUUpdatePermissionRequest,
+        reply: @escaping (SUUpdatePermissionResponse) -> Void
+    ) {
+        windows.show(request, reply: reply)
+    }
+
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        if onFailure == nil { windows.showUserInitiatedUpdateCheck(cancellation: cancellation) }
+    }
+
+    func showUpdateFound(
+        with appcastItem: SUAppcastItem,
+        state: SPUUserUpdateState,
+        reply: @escaping (SPUUserUpdateChoice) -> Void
+    ) {
+        ask(reply) { windows.showUpdateFound(with: appcastItem, state: state, reply: $0) }
+    }
+
+    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
+        if onFailure == nil { windows.showUpdateReleaseNotes(with: downloadData) }
+    }
+
+    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {
+        if onFailure == nil { windows.showUpdateReleaseNotesFailedToDownloadWithError(error) }
+    }
+
+    func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        guard onFailure != nil else {
+            windows.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+            return
+        }
+        fail(error)
+        acknowledgement()
+    }
+
+    func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        guard onFailure != nil else {
+            windows.showUpdaterError(error, acknowledgement: acknowledgement)
+            return
+        }
+        fail(error)
+        acknowledgement()
+    }
+
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        if onFailure == nil { windows.showDownloadInitiated(cancellation: cancellation) }
+    }
+
+    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        if onFailure == nil {
+            windows.showDownloadDidReceiveExpectedContentLength(expectedContentLength)
+        }
+    }
+
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        if onFailure == nil { windows.showDownloadDidReceiveData(ofLength: length) }
+    }
+
+    func showDownloadDidStartExtractingUpdate() {
+        if onFailure == nil { windows.showDownloadDidStartExtractingUpdate() }
+    }
+
+    func showExtractionReceivedProgress(_ progress: Double) {
+        if onFailure == nil { windows.showExtractionReceivedProgress(progress) }
+    }
+
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        ask(reply) { windows.showReady(toInstallAndRelaunch: $0) }
+    }
+
+    func showInstallingUpdate(
+        withApplicationTerminated applicationTerminated: Bool,
+        retryTerminatingApplication: @escaping () -> Void
+    ) {
+        if onFailure == nil {
+            windows.showInstallingUpdate(
+                withApplicationTerminated: applicationTerminated,
+                retryTerminatingApplication: retryTerminatingApplication)
+        }
+    }
+
+    func showUpdateInstalledAndRelaunched(
+        _ relaunched: Bool,
+        acknowledgement: @escaping () -> Void
+    ) {
+        windows.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
+    }
+
+    func showUpdateInFocus() {
+        windows.showUpdateInFocus()
+    }
+
+    func dismissUpdateInstallation() {
+        answer = nil
+        windows.dismissUpdateInstallation()
     }
 }
 

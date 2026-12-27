@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo-animated.svg" width="140" alt="Agent Session Pilot logo: a crescent moon cradling a terminal prompt">
+<img src="assets/logo.png" width="140" alt="Agent Session Pilot logo: a green asp coiled into an @ sign">
 
 # Agent Session Pilot
 
@@ -173,7 +173,7 @@ Two safety nets, set from the menu's **…** button, put the Mac to sleep even w
 
 ### Hiding the Menu Bar Icon (macOS)
 
-Untick **Show in Menu Bar** in the menu's **…** button, or run `asp menu-icon off`: everything keeps working, without the icon. Open Agent Session Pilot again (Applications or Spotlight) to reach its menu, or run `asp menu-icon on`.
+Untick **Show in Menu Bar** in the menu's **…** button, or run `asp menu-icon off`: everything keeps working, without the icon. Open Agent Session Pilot again (Applications or Spotlight) to reach its menu, or run `asp menu-icon on`. Updates are announced in that menu; `asp update` installs them without it.
 
 ### Auto-Resume After Network Drops (macOS)
 
@@ -215,6 +215,8 @@ asp auto-resume on|off  # Type "continue" after a network drop (macOS)
 asp bedtime 2:00|off    # Sleep every night from this time, agents or not (macOS)
 asp low-battery 10|off  # Sleep on battery at or below this charge (macOS)
 asp menu-icon on|off    # Show ASP in the menu bar (macOS)
+asp update              # Install the latest version and restart the app (macOS)
+asp update --check      # Installed and available versions, as JSON
 asp telegram setup      # Connect your own Telegram bot (macOS)
 asp monitor status      # RAM of each Claude Code session, memory and disk (macOS)
 asp workshop            # Open your named sessions in iTerm, from config.toml (macOS)
