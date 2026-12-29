@@ -23,7 +23,7 @@ Always pass `--session NAME` afterwards, to listen and to send: without it the t
 The task notification gives its exit code:
 
 - **0**: the output holds {{OWNER}}'s messages (`[21/10 09:53] {{OWNER}}: …`). Restart the listener right away (same command, in the background), then handle the messages as if typed in the terminal and answer on Telegram: {{OWNER}} isn't in front of the screen. In the middle of another task: say in one line that it's noted, then go on in the order that makes sense.
-- **3**: time ran out without a message (only with `--max N`). Restart the listener silently: no Telegram message, no terminal text.
+- **3**: time ran out without a message (only with `--max N`, or once the system deleted the listener's output file: messages stay in the inbox). Restart the listener silently: no Telegram message, no terminal text.
 - **4**: a listener already runs for this session; don't start a second one.
 - **other**: run `asp telegram doctor`, report the problem in the terminal, restart the listener.
 

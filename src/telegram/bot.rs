@@ -110,10 +110,12 @@ pub type Listeners = Box<dyn Fn() -> Vec<(u32, String)>>;
 
 /// What `asp telegram listen` adds to a listen so that it carries on in a
 /// newer asp: the build it runs (its file's mtime, written in the session for
-/// `doctor`) and whether an update has replaced that build since.
+/// `doctor`) and whether an update has replaced that build since. `unheard`:
+/// what it prints no longer reaches anyone.
 pub struct Renewal<'a> {
     pub built: f64,
     pub replaced: &'a dyn Fn() -> bool,
+    pub unheard: &'a dyn Fn() -> bool,
 }
 
 pub struct Bot {
@@ -2837,7 +2839,8 @@ impl Bot {
 
     /// `listen` that also ends, with nothing received, once `renewal` says
     /// an update replaced the running build; the third value is then the
-    /// seconds still to listen (0: no limit).
+    /// seconds still to listen (0: no limit). Ends too, leaving the inbox as
+    /// it is, once `renewal` says nobody reads its output any more.
     pub fn listen_renewing(
         &self,
         name: &str,
@@ -2878,6 +2881,10 @@ impl Bot {
         let mut leader: Option<Lock> = None;
         let left = |deadline: f64| (deadline - now()).max(1.0);
         loop {
+            // Messages stay in the inbox for the listen the session starts next.
+            if renewal.is_some_and(|renewal| (renewal.unheard)()) {
+                return Ok((Vec::new(), ignored, None));
+            }
             let mut received = self.take(name);
             if !received.is_empty() {
                 if received.iter().any(|entry| entry.flag("album")) {

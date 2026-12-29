@@ -859,7 +859,7 @@ fn a_409_conflict_gives_up_the_reading_then_resumes() {
 fn a_listener_hands_over_once_its_build_is_replaced() {
     let mut h = harness();
     h.locks.push(h.bot.store.lock("poll", false).unwrap());
-    let renewal = Renewal { built: 1234.5, replaced: &|| true };
+    let renewal = Renewal { built: 1234.5, replaced: &|| true, unheard: &|| false };
     let (received, _, left) = h.bot.listen_renewing("acme-backend", 0, Some(&renewal)).unwrap();
     assert!(received.is_empty());
     assert_eq!(left, Some(0));
@@ -878,10 +878,38 @@ fn a_waiting_message_goes_out_before_the_hand_over() {
     let entry = json!({"at": now(), "from": "owner", "message_id": 70, "update_id": 9, "text": "coucou",
                        "session": "acme-backend", "how": "nom", "routed_at": now()});
     h.bot.store.write(&h.bot.store.path(&["inbox", "acme-backend", "9.json"]), &entry).unwrap();
-    let renewal = Renewal { built: 1.0, replaced: &|| true };
+    let renewal = Renewal { built: 1.0, replaced: &|| true, unheard: &|| false };
     let (received, _, left) = h.bot.listen_renewing("acme-backend", 0, Some(&renewal)).unwrap();
     assert_eq!(received.iter().map(|e| e.text("text").unwrap()).collect::<Vec<_>>(), ["coucou"]);
     assert_eq!(left, None);
+}
+
+#[test]
+fn a_listener_nobody_hears_leaves_the_message_in_the_inbox() {
+    let mut h = harness();
+    h.locks.push(h.bot.store.lock("poll", false).unwrap());
+    let entry = json!({"at": now(), "from": "owner", "message_id": 71, "update_id": 9, "text": "coucou",
+                       "session": "acme-backend", "how": "nom", "routed_at": now()});
+    h.bot.store.write(&h.bot.store.path(&["inbox", "acme-backend", "9.json"]), &entry).unwrap();
+    let mut renewal = Renewal { built: 1.0, replaced: &|| false, unheard: &|| true };
+    let (received, _, left) = h.bot.listen_renewing("acme-backend", 0, Some(&renewal)).unwrap();
+    assert!(received.is_empty());
+    assert_eq!(left, None);
+    renewal.unheard = &|| false;
+    let (received, _, _) = h.bot.listen_renewing("acme-backend", 0, Some(&renewal)).unwrap();
+    assert_eq!(received.iter().map(|e| e.text("text").unwrap()).collect::<Vec<_>>(), ["coucou"]);
+}
+
+#[test]
+fn an_output_is_unheard_once_its_file_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("task.output");
+    let output = std::fs::File::create(&path).unwrap();
+    assert!(!super::deleted(&output));
+    std::fs::remove_file(&path).unwrap();
+    assert!(super::deleted(&output));
+    let (_reader, writer) = std::io::pipe().unwrap();
+    assert!(!super::deleted(&writer), "a pipe has no file to delete");
 }
 
 #[test]

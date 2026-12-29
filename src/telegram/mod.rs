@@ -453,6 +453,15 @@ fn file_identity(file: &Path) -> Option<FileIdentity> {
         .then(|| (metadata.dev(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec()))
 }
 
+/// Whether `output` is a file nobody can open any more: macOS deletes what
+/// stayed untouched in /tmp for about four days, and Claude Code keeps the
+/// output of its background tasks there. A message printed to it is lost.
+fn deleted(output: impl std::os::fd::AsFd) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let file = output.as_fd().try_clone_to_owned().map(std::fs::File::from);
+    file.and_then(|file| file.metadata()).is_ok_and(|metadata| metadata.is_file() && metadata.nlink() == 0)
+}
+
 /// Turns this listener into the same listen run by `program`, the new
 /// build: same pid and output, so the session waiting on it sees nothing.
 /// Returns only if that fails.
@@ -691,13 +700,16 @@ fn execute(command: TelegramCommand) -> Result<i32> {
         TelegramCommand::Listen { session, max } => {
             let name = session_name(session.as_deref())?;
             let build = Build::running();
-            let renewal = Renewal { built: build.built, replaced: &|| build.replaced() };
+            let unheard = || deleted(std::io::stdout());
+            let renewal = Renewal { built: build.built, replaced: &|| build.replaced(), unheard: &unheard };
             let (received, ignored) = match bot.listen_renewing(&name, max, Some(&renewal))? {
                 (_, _, Some(left)) => {
                     let error = carry_on(&build.path, &name, left);
                     eprintln!("asp: {error}");
                     // The new build can't run: this one listens on.
-                    bot.listen(&name, left)?
+                    let stay = Renewal { replaced: &|| false, ..renewal };
+                    let (received, ignored, _) = bot.listen_renewing(&name, left, Some(&stay))?;
+                    (received, ignored)
                 }
                 (received, ignored, None) => (received, ignored),
             };
