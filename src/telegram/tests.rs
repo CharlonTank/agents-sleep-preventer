@@ -2114,7 +2114,7 @@ fn without_a_clear_yes_from_the_owners_app_telegram_gets_the_message() {
 }
 
 #[test]
-fn a_project_group_never_goes_to_the_owners_app() {
+fn an_app_not_asked_about_groups_leaves_them_on_telegram() {
     let mut h = harness();
     h.group();
     let (address, paths) = app(TAKES);
@@ -2123,6 +2123,136 @@ fn a_project_group_never_goes_to_the_owners_app() {
     assert_eq!(h.last_sent().get("chat_id"), Some(GROUP.to_string().as_str()));
     assert!(paths.try_iter().next().is_none());
     assert!(h.bot.send("pour toi", "alice-site", true).unwrap()[0] < 0);
+}
+
+/// The address where the app is asked about groups, and what it was asked.
+fn group_app(response: &'static str) -> (Option<String>, std::sync::mpsc::Receiver<String>) {
+    let (address, paths) = app(response);
+    (Some(address.replace("/seule/", "/groupe")), paths)
+}
+
+const DECLINES: &str = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnon";
+
+#[test]
+fn a_group_in_the_owners_app_never_goes_to_telegram() {
+    let mut h = harness();
+    h.group();
+    h.night();
+    let file = h.bot.store.path(&["groups.json"]);
+    let mut groups = h.bot.store.read_object(&file).unwrap();
+    groups["chats"][GROUP.to_string()]["topics"] = json!({"12": "Galerie"});
+    groups["chats"][GROUP.to_string()]["topic"] = json!(12);
+    h.bot.store.write(&file, &Value::Object(groups)).unwrap();
+    let (address, paths) = group_app(TAKES);
+    h.bot.group_app = address;
+    let labels = ["Oui".to_string(), "Non".to_string()];
+    let long = format!("{}\n\nOn publie ?", "Une ligne du rapport.\n".repeat(250));
+    let ids = h.bot.send_with(&long, "alice-site", false, Extras { buttons: &labels, ..Extras::default() }).unwrap();
+    let entries = h.bot.store.entries();
+    assert!(entries.len() > 1);
+    assert_eq!(ids, entries.iter().map(|e| e.int("message_id").unwrap()).collect::<Vec<_>>());
+    for entry in &entries {
+        assert_eq!((entry.text("from"), entry.text("session")), (Some("claude"), Some("alice-site")));
+        assert_eq!((entry.int("chat_id"), entry.text("group")), (Some(GROUP), Some("Site d’Alice")));
+        assert_eq!((entry.int("topic_id"), entry.text("topic")), (Some(12), Some("Galerie")), "its last message's topic");
+        assert!(entry.int("message_id").unwrap() < 0 && entry.get("silent").is_none());
+    }
+    assert_eq!(entries.last().unwrap().get("buttons"), Some(&json!(["Oui", "Non"])));
+
+    let topic = |topic| Extras { topic: Some(topic), ..Extras::default() };
+    h.bot.send_with("Ici", "alice-site", false, topic("galerie")).unwrap();
+    assert_eq!(h.last_entry().int("topic_id"), Some(12));
+    h.bot.send_with("Là", "alice-site", false, topic("Général")).unwrap();
+    assert_eq!((h.last_entry().text("text").map(str::to_string), h.last_entry().int("topic_id")), (Some("Là".into()), None));
+    let pdf = h.dir.path().join("rapport.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    assert!(h.bot.send_document(&pdf, "alice-site", "Le rapport", false, topic("Galerie")).unwrap() < 0);
+    let file = h.last_entry();
+    assert_eq!((file.int("chat_id"), file.int("topic_id")), (Some(GROUP), Some(12)));
+    assert_eq!(file.text("file"), pdf.canonicalize().unwrap().to_str());
+
+    // A topic is only created on Telegram: refused, nothing sent.
+    let before = h.bot.store.entries().len();
+    let error = h.bot.send_with("Perdu ?", "alice-site", false, topic("Vidéo")).unwrap_err().to_string();
+    assert!(error.contains("Vidéo") && error.contains("General, Galerie"), "{error}");
+    assert!(h.bot.send_document(&pdf, "alice-site", "", false, topic("Vidéo")).is_err());
+    assert_eq!(h.bot.store.entries().len(), before);
+    assert!(h.tg.borrow().calls.is_empty());
+    assert!(paths.try_iter().all(|path| path == format!("/groupe/{GROUP}")));
+}
+
+#[test]
+fn a_group_stays_on_telegram_without_a_yes_unless_it_is_listed() {
+    let closed = {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Some(format!("http://{}/groupe", server.local_addr().unwrap()))
+    };
+    let listed = format!("*\n{GROUP}\n");
+    for (address, list, in_app) in [
+        (group_app(DECLINES).0, "*\n", false),
+        (closed.clone(), "*\nalice-site\n", false),
+        (closed, listed.as_str(), true),
+        (None, listed.as_str(), true),
+    ] {
+        let mut h = harness();
+        h.group();
+        let only = h.dir.path().join("app-seule");
+        std::fs::write(&only, list).unwrap();
+        h.bot.private_app_only = Some(only);
+        h.bot.group_app = address.clone();
+        let id = h.bot.send("C’est en ligne.", "alice-site", false).unwrap()[0];
+        assert_eq!(id < 0, in_app, "{address:?} {list:?}");
+        assert_eq!(h.sent().len(), usize::from(!in_app), "{address:?} {list:?}");
+    }
+}
+
+#[test]
+fn a_group_in_the_owners_app_is_told_there_that_its_session_is_away() {
+    let mut h = harness();
+    h.group();
+    h.session("alice-site", false, json!({}));
+    h.dispatch(alice(1, 70, "tu es là ?"));
+    h.bot.private_app = Some(app(TAKES).0);
+    h.bot.group_app = group_app(TAKES).0;
+    h.bot.warn_stale(now() + 200.0).unwrap();
+    h.dispatch(alice(2, 71, "allô ?"));
+    h.bot.warn_stale(now() + 400.0).unwrap();
+    let entries = h.bot.store.entries();
+    let told: Vec<&Object> = entries.iter().filter(|e| e.text("event") == Some("absente")).collect();
+    assert_eq!(told.len(), 1, "once every 6 h");
+    assert_eq!((told[0].text("from"), told[0].int("chat_id")), (Some("bot"), Some(GROUP)));
+    assert!(told[0].int("message_id").unwrap() < 0 && told[0].text("text").unwrap().starts_with("Claude n’est pas"));
+    assert!(h.tg.borrow().calls.is_empty());
+}
+
+#[test]
+fn what_is_still_written_on_telegram_for_a_group_in_the_app_arrives_without_an_answer_there() {
+    let mut h = harness();
+    h.group();
+    h.locks.push(h.bot.store.lock("poll", false).unwrap());
+    h.bot.group_app = group_app(TAKES).0;
+    h.dispatch(alice(1, 70, "j’ai une photo"));
+    h.dispatch(alice(2, 71, "/aide"));
+    let (received, _) = h.bot.listen("alice-site", 1).unwrap();
+    assert_eq!(received.iter().map(|e| e.text("text").unwrap()).collect::<Vec<_>>(), ["j’ai une photo"]);
+    assert!(h.sent().is_empty() && h.calls("setMessageReaction").is_empty());
+}
+
+#[test]
+fn a_member_writing_privately_is_not_sent_to_a_group_that_left_telegram() {
+    let private = |update_id| {
+        json!({"update_id": update_id, "message": {"message_id": 90, "date": now() as i64, "text": "coucou",
+               "from": {"id": ALICE, "first_name": "Alice"}, "chat": {"id": ALICE, "type": "private"}}})
+    };
+    for (answer, told) in [(DECLINES, 1), (TAKES, 0)] {
+        let mut h = harness();
+        h.group();
+        h.bot.group_app = group_app(answer).0;
+        assert_eq!(h.dispatch(private(1)), 1);
+        assert_eq!(h.sent().len(), told);
+        let filed = h.bot.store.entries().into_iter().find(|e| e.text("how") == Some("membre en privé")).unwrap();
+        assert_eq!(filed.text("group"), Some("Site d’Alice, en privé"));
+    }
 }
 
 #[test]

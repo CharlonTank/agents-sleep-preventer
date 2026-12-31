@@ -128,8 +128,11 @@ pub struct Bot {
     /// instead of Telegram (`app_takes`). None: always Telegram.
     pub(crate) private_app: Option<String>,
     /// A file naming, one per line, the sessions whose private messages
-    /// wait in the owner's app even when it does not answer (`*`: all).
+    /// wait in the owner's app even when it does not answer (`*`: all), and
+    /// the project groups that never go to Telegram (their id).
     pub(crate) private_app_only: Option<PathBuf>,
+    /// The same app, asked about project groups (`group_in_app`).
+    pub(crate) group_app: Option<String>,
     identity: OnceCell<(bool, String)>,
 }
 
@@ -263,6 +266,7 @@ impl Bot {
             old_listeners,
             private_app: None,
             private_app_only: None,
+            group_app: None,
             identity: OnceCell::new(),
         }
     }
@@ -773,7 +777,8 @@ impl Bot {
     }
 
     /// A call into a group; if it became a supergroup meanwhile, follows its
-    /// new id. Returns (result, id).
+    /// new id. Returns (result, id). The only way from a group to Telegram:
+    /// closed for one that lives in the owner's app.
     fn group_call(
         &self,
         method: &str,
@@ -783,6 +788,13 @@ impl Bot {
         document: Option<&Path>,
     ) -> Result<(Value, i64)> {
         let chat = self.latest(chat, None);
+        if self.group_in_app(chat) {
+            bail!(say!(
+                self,
+                "Le groupe {chat} est dans l’app seule : rien n’y part sur Telegram",
+                "Group {chat} lives in the app alone: nothing goes to Telegram"
+            ));
+        }
         match self
             .tg
             .call(method, &params.clone().set("chat_id", chat), timeout, document)
@@ -1194,19 +1206,63 @@ impl Bot {
         let Some(address) = self.private_app.as_deref() else {
             return false;
         };
-        api::app_takes(address, name).unwrap_or_else(|| {
-            self.private_app_only.as_deref().is_some_and(|file| {
-                std::fs::read_to_string(file).is_ok_and(|names| {
-                    names.lines().map(str::trim).any(|line| line == "*" || line == name)
-                })
-            })
+        api::app_takes(address, name).unwrap_or_else(|| self.app_only(&["*", name]))
+    }
+
+    /// Whether the `private_app_only` file has one of these lines.
+    fn app_only(&self, wanted: &[&str]) -> bool {
+        self.private_app_only.as_deref().is_some_and(|file| {
+            std::fs::read_to_string(file)
+                .is_ok_and(|lines| lines.lines().any(|line| wanted.contains(&line.trim())))
         })
     }
 
-    /// A private message for the owner's app, from a session or from the bot
-    /// about it (`from` in `record`): the app reads it in the journal, so a
-    /// line that can't be written is an error. Its number is negative, never
-    /// one of Telegram's.
+    /// Whether this project group lives in the owner's app alone: its id is
+    /// in the `private_app_only` file, whatever the app says, or the app
+    /// answers that it takes it. An app that doesn't answer leaves the other
+    /// groups on Telegram: a member may not have the app.
+    fn group_in_app(&self, chat: i64) -> bool {
+        let chat = self.latest(chat, None).to_string();
+        self.app_only(&[&chat])
+            || self.group_app.as_deref().is_some_and(|address| api::app_takes(address, &chat) == Some(true))
+    }
+
+    /// The place of a message in a group that lives in the app, as journal
+    /// fields; None: the group is on Telegram. In the topic named `subject`,
+    /// otherwise in its last message's. Only Telegram can create a topic: an
+    /// unknown one is refused before anything is sent.
+    fn app_place(&self, chat: i64, group: &Object, subject: Option<&str>) -> Result<Option<Object>> {
+        let chat = self.latest(chat, None);
+        if !self.group_in_app(chat) {
+            return Ok(None);
+        }
+        let title = group.text("title").unwrap_or("");
+        let topic = match subject {
+            None => group.int("topic"),
+            Some(subject) if general_topic(subject) => None,
+            Some(subject) => Some(self.topic_named(chat, subject).ok_or_else(|| {
+                let known: Vec<&str> = group
+                    .object("topics")
+                    .map(|topics| topics.values().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let known = [vec!["General"], known].concat().join(", ");
+                anyhow!(say!(
+                    self,
+                    "Sujet « {subject} » inconnu dans « {title} » : rien n’est parti, ce groupe est dans l’app seule. Sujets : {known}. Sans --topic : la conversation du groupe.",
+                    "Unknown topic \"{subject}\" in \"{title}\": nothing was sent, this group lives in the app alone. Topics: {known}. Without --topic: the group's conversation."
+                ))
+            })?),
+        };
+        Ok(Some(obj(json!({
+            "chat_id": chat, "group": title, "topic_id": topic, "topic": self.topic_name(chat, topic),
+        }))))
+    }
+
+    /// A message for the owner's app, private or in a group (`app_place` in
+    /// `record`), from a session or from the bot about it (`from`): the app
+    /// reads it in the journal, so a line that can't be written is an error.
+    /// Its number is negative, never one of Telegram's. A group rings at
+    /// night as by day.
     fn to_app(&self, name: &str, record: Object, urgent: bool) -> Result<i64> {
         let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
         let id = -i64::try_from(micros)?;
@@ -1214,7 +1270,7 @@ impl Bot {
             "at": now(), "message_id": id, "from": "claude", "session": name, "thread_id": null,
         }));
         entry.extend(record);
-        if !urgent && self.asleep(Some(name), now()) {
+        if !urgent && !entry.contains_key("chat_id") && self.asleep(Some(name), now()) {
             entry.insert("silent".into(), json!(true));
         }
         self.store.append(&Value::Object(entry))?;
@@ -1278,14 +1334,20 @@ impl Bot {
         let mut group = group.clone();
         let mut chat = chat;
         let parts = chunks(text.trim());
+        let in_app = self.app_place(chat, &group, extras.topic)?;
         for (index, part) in parts.iter().enumerate() {
-            let (params, record) = self.with_buttons(
+            let (params, mut record) = self.with_buttons(
                 Params::new()
                     .set("text", part)
                     .json("link_preview_options", &json!({"is_disabled": true})),
                 obj(json!({"text": part})),
                 Self::buttons_of(extras, index, parts.len()),
             )?;
+            if let Some(place) = &in_app {
+                record.extend(place.clone());
+                ids.push(self.to_app(name, record, extras.urgent)?);
+                continue;
+            }
             let (message, moved, topic) = self.group_send("sendMessage", chat, &group, params, extras.topic, None)?;
             chat = moved;
             if extras.topic.is_none() {
@@ -1421,7 +1483,11 @@ impl Bot {
             } else {
                 Params::new().set("caption", short(caption))
             };
-            let (params, record) = self.with_buttons(params, record, extras.buttons)?;
+            let (params, mut record) = self.with_buttons(params, record, extras.buttons)?;
+            if let Some(place) = self.app_place(chat, &group, extras.topic)? {
+                record.extend(place);
+                return self.to_app(name, record, extras.urgent);
+            }
             let (message, chat, topic) =
                 self.group_send("sendDocument", chat, &group, params, extras.topic, Some(file))?;
             let id = message.get("message_id").and_then(Value::as_i64).unwrap_or(0);
@@ -2178,6 +2244,9 @@ impl Bot {
             }
             _ => return Ok(false),
         };
+        if self.group_in_app(chat) {
+            return Ok(true); // typed on Telegram, where nothing is answered any more
+        }
         self.notify(
             &answer,
             Notice {
@@ -2434,13 +2503,13 @@ impl Bot {
     /// nothing is delivered; they are told once to write in their group.
     fn member_writes_privately(&self, update: &Object, message: &Object, settings: &Object) -> Result<i32> {
         let uid = nested_int(message, "from", "id");
-        let titles: Vec<String> = self
+        let mut titles: Vec<(i64, String)> = self
             .groups()
-            .values()
-            .filter(|data| {
+            .into_iter()
+            .filter(|(_, data)| {
                 uid.is_some_and(|uid| data.object("members").is_some_and(|m| m.contains_key(&uid.to_string())))
             })
-            .map(|data| data.text("title").unwrap_or("").to_string())
+            .map(|(chat, data)| (chat, data.text("title").unwrap_or("").to_string()))
             .collect();
         if titles.is_empty() || uid == settings.int("user_id") {
             return Ok(1);
@@ -2452,7 +2521,9 @@ impl Bot {
             .any(|e| e.text("how") == Some("membre en privé") && e.int("user_id") == uid);
         let text = message_text(message);
         let short: String = text.chars().take(300).collect();
-        let title = &titles[0];
+        // Nobody is sent back to a group that no longer lives on Telegram.
+        let on_telegram = titles.iter().position(|(chat, _)| !self.group_in_app(*chat));
+        let (_, title) = titles.swap_remove(on_telegram.unwrap_or(0));
         let chat = nested_int(message, "chat", "id");
         self.store.journal(&json!({
             "at": message.int("date"), "from": "groupe", "chat_id": chat, "user_id": uid,
@@ -2464,7 +2535,7 @@ impl Bot {
             "text": if short.is_empty() { say!(self, "(pièce jointe)", "(attachment)") } else { marked(&short, true) },
             "routed_at": now(),
         }));
-        if first {
+        if first && on_telegram.is_some() {
             let _ = self.notify(
                 &say!(
                     self,
@@ -2769,6 +2840,12 @@ impl Bot {
             "Claude n’est pas disponible pour le moment. Votre message est bien gardé : il le lira dès son retour, et {owner} est prévenu.",
             "Claude isn't available right now. Your message is kept safe: it will read it as soon as it's back, and {owner} has been told."
         );
+        if let Ok(Some(place)) = self.app_place(chat, &group, None) {
+            let mut record = obj(json!({"at": at, "from": "bot", "event": "absente", "text": text}));
+            record.extend(place);
+            let _ = self.to_app(name, record, false);
+            return;
+        }
         let Ok((message, chat, _)) = self.group_send(
             "sendMessage",
             chat,
