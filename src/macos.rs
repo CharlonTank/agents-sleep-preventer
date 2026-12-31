@@ -304,7 +304,9 @@ fn main() -> Result<()> {
         } => cmd_uninstall(keep_model, keep_hooks, keep_data)?,
         Commands::Settings => cmd_settings()?,
         Commands::Debug => cmd_debug()?,
-        Commands::Workshop { profile, force, only } => workshop::open(profile.as_deref(), force, only.as_deref())?,
+        Commands::Workshop { profile, force, only } => {
+            std::process::exit(workshop::open(profile.as_deref(), force, only.as_deref())?)
+        }
         Commands::WorkshopPilot { plan } => workshop::pilot(serde_json::from_str(&plan)?),
         Commands::Monitor { command } => std::process::exit(monitor::run(command)),
         Commands::Telegram { command } => std::process::exit(telegram::run(command)),

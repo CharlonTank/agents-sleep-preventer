@@ -16,6 +16,10 @@ use std::time::{Duration, Instant, SystemTime};
 const PILOT_TIMEOUT: Duration = Duration::from_secs(240);
 /// Only the bottom of the screen counts: the history above doesn't.
 const SCREEN_TAIL: usize = 25;
+/// How long the `may_open` command has to answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Exit code of `--only` for a session `may_open` leaves closed.
+const LEFT_CLOSED: i32 = 5;
 
 #[derive(Deserialize, Clone)]
 pub struct Pane {
@@ -47,6 +51,10 @@ pub struct Settings {
     /// For a heavy old session Claude asks how to resume: false takes its
     /// recommended "Resume from summary", true "Resume full session as-is".
     pub resume_full: bool,
+    /// A command asked before each session opens, with the session name as
+    /// its last argument: exit 0 opens it, anything else (or no answer)
+    /// leaves it closed. Empty: every session opens.
+    pub may_open: Vec<String>,
     /// Claude Code profiles (CLAUDE_CONFIG_DIR) by short name; empty: the
     /// default profile only.
     pub profiles: BTreeMap<String, String>,
@@ -66,6 +74,7 @@ impl Default for Settings {
             type_new: vec!["/telegram".to_string()],
             claude_args: Vec::new(),
             resume_full: false,
+            may_open: Vec::new(),
             profiles: BTreeMap::new(),
             terminal: None,
             tmux_session: "asp".to_string(),
@@ -224,7 +233,7 @@ fn claude_running_in(folders: &[PathBuf]) -> Vec<String> {
 }
 
 fn quote(word: &str) -> String {
-    if word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c)) {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c)) {
         word.to_string()
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
@@ -239,6 +248,58 @@ fn claude_argv(settings: &Settings, name: &str, id: Option<&str>) -> Vec<String>
         None => argv.extend(["-n".to_string(), name.to_string()]),
     }
     argv
+}
+
+/// The `may_open` command for this session, if one is set.
+fn question(settings: &Settings, name: &str) -> Option<Vec<String>> {
+    let (program, args) = settings.may_open.split_first()?;
+    let mut argv = vec![expand(program).display().to_string()];
+    argv.extend(args.iter().cloned());
+    argv.push(name.to_string());
+    Some(argv)
+}
+
+/// Whether the command says yes: exit 0 in time. What it writes to stderr
+/// (the reason) shows in the terminal.
+fn says_yes(argv: &[String], timeout: Duration) -> bool {
+    let child = Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("{}: {error}", argv[0]);
+            return false;
+        }
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!("{}: no answer", argv[0]);
+                return false;
+            }
+        }
+    }
+}
+
+fn may_open(settings: &Settings, name: &str) -> bool {
+    question(settings, name).is_none_or(|argv| says_yes(&argv, ANSWER_TIMEOUT))
+}
+
+/// What a pane's shell runs. It asks `may_open` again: the other tabs took
+/// a while to open, and the answer may have changed since.
+fn shell_line(settings: &Settings, cwd: &Path, profile: &Path, name: &str, argv: &[String]) -> String {
+    let words = |argv: &[String]| argv.iter().map(|word| quote(word)).collect::<Vec<_>>().join(" ");
+    let asked = question(settings, name).map(|argv| format!("{} && ", words(&argv))).unwrap_or_default();
+    format!(
+        "cd {} && {asked}env CLAUDE_CONFIG_DIR={} {}",
+        quote(&cwd.display().to_string()),
+        quote(&profile.display().to_string()),
+        words(argv)
+    )
 }
 
 fn osascript(script: &str, args: &[&str]) -> Result<String> {
@@ -584,12 +645,12 @@ fn tmux_layout(layout: &[Vec<(PathBuf, String)>], here: bool, current: Option<&s
     Ok(ids)
 }
 
-/// `asp workshop [PROFILE] [--force] [--only SESSION]`.
-pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()> {
+/// `asp workshop [PROFILE] [--force] [--only SESSION]`. Returns the exit code.
+pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<i32> {
     let settings = settings()?;
     let (profile_name, profile) = profile_dir(&settings, profile)?;
     let projects = expand(&settings.projects_dir);
-    let tabs: Vec<Tab> = settings
+    let mut tabs: Vec<Tab> = settings
         .tab
         .iter()
         .filter(|tab| only.is_none_or(|name| tab.panes.iter().any(|p| p.session == name)))
@@ -597,6 +658,25 @@ pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()
         .collect();
     if tabs.is_empty() {
         bail!("No tab holds session {:?}", only.unwrap_or(""));
+    }
+    let mut closed = Vec::new();
+    for tab in &mut tabs {
+        tab.panes.retain(|pane| {
+            let opens = may_open(&settings, &pane.session);
+            if !opens {
+                eprintln!("  {:16} left closed (may_open)", pane.session);
+                closed.push(pane.session.clone());
+            }
+            opens
+        });
+    }
+    if only.is_some_and(|name| closed.iter().any(|session| session == name)) {
+        return Ok(LEFT_CLOSED);
+    }
+    tabs.retain(|tab| !tab.panes.is_empty());
+    if tabs.is_empty() {
+        println!("Nothing to open.");
+        return Ok(0);
     }
     let folder_of = |pane: &Pane| {
         let dir = expand(&pane.dir);
@@ -626,7 +706,7 @@ pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()
     println!("Workshop with profile {profile_name} ({})", profile.display());
     let mut layout: Vec<Vec<(PathBuf, String)>> = Vec::new();
     let mut plan = Vec::new();
-    let mut first: Option<(PathBuf, Vec<String>)> = None;
+    let mut first: Option<(PathBuf, String, Vec<String>)> = None;
     for (i, tab) in tabs.iter().enumerate() {
         let mut panes = Vec::new();
         for (j, pane) in tab.panes.iter().enumerate() {
@@ -639,15 +719,10 @@ pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()
             plan.push(Piloted { uid: String::new(), name: pane.session.clone(), texts, resume_full: settings.resume_full, terminal });
             let argv = claude_argv(&settings, &pane.session, id.as_deref());
             if i == 0 && j == 0 && here {
-                first = Some((cwd.clone(), argv));
+                first = Some((cwd.clone(), pane.session.clone(), argv));
                 panes.push((cwd, String::new()));
             } else {
-                let command = argv.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
-                let line = format!(
-                    "cd {} && env CLAUDE_CONFIG_DIR={} {command}",
-                    quote(&cwd.display().to_string()),
-                    quote(&profile.display().to_string())
-                );
+                let line = shell_line(&settings, &cwd, &profile, &pane.session, &argv);
                 panes.push((cwd, line));
             }
         }
@@ -675,8 +750,11 @@ pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()
     if terminal == Terminal::Tmux && current.is_none() {
         println!("Opened in tmux session \"{}\": tmux attach -t {}", settings.tmux_session, settings.tmux_session);
     }
-    if let Some((cwd, argv)) = first {
+    if let Some((cwd, name, argv)) = first {
         // This tab becomes the workshop's first Claude.
+        if !may_open(&settings, &name) {
+            bail!("{name}: left closed (may_open)");
+        }
         use std::os::unix::process::CommandExt;
         let error = Command::new(&argv[0])
             .args(&argv[1..])
@@ -685,7 +763,7 @@ pub fn open(profile: Option<&str>, force: bool, only: Option<&str>) -> Result<()
             .exec();
         bail!("claude: {error}");
     }
-    Ok(())
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -699,6 +777,7 @@ mod tests {
 [workshop]
 projects_dir = "~/projects"
 claude_args = ["--dangerously-skip-permissions"]
+may_open = ["~/bin/ask", "--open"]
 
 [workshop.profiles]
 cc = "~/.claude-cc"
@@ -716,6 +795,8 @@ panes = [{ dir = "/abs/tools", session = "moniteur", type = ["/telegram moniteur
         assert_eq!(workshop.tab[0].panes[1].session, "seo");
         assert_eq!(workshop.tab[1].panes[0].texts.as_deref(), Some(&["/telegram moniteur".to_string()][..]));
         assert_eq!(workshop.texts, ["/telegram", "continue"]);
+        let asked = question(&workshop, "dev").unwrap();
+        assert_eq!(asked, [expand("~/bin/ask").display().to_string().as_str(), "--open", "dev"]);
         assert_eq!(claude_argv(&workshop, "dev", Some("abc")), ["claude", "--dangerously-skip-permissions", "--resume", "abc"]);
         assert_eq!(claude_argv(&workshop, "dev", None), ["claude", "--dangerously-skip-permissions", "-n", "dev"]);
     }
@@ -736,7 +817,41 @@ panes = [{ dir = "/abs/tools", session = "moniteur", type = ["/telegram moniteur
     }
 
     #[test]
+    fn a_session_opens_only_when_the_command_says_yes() {
+        let asks = |script: &str| Settings {
+            may_open: ["/bin/sh", "-c", script, "sh"].map(str::to_string).to_vec(),
+            ..Settings::default()
+        };
+        assert!(may_open(&Settings::default(), "dev"), "no command: every session opens");
+        let named = asks("test $# = 1 && test \"$1\" = 'my session'");
+        assert!(may_open(&named, "my session"));
+        assert!(!may_open(&named, "dev"));
+        assert!(!may_open(&asks("exit 5"), "dev"));
+        assert!(!may_open(&asks("kill -9 $$"), "dev"));
+        let missing = Settings { may_open: vec!["/nonexistent/atelier".to_string()], ..Settings::default() };
+        assert!(!may_open(&missing, "dev"));
+        let started = Instant::now();
+        assert!(!says_yes(&["/bin/sleep".to_string(), "5".to_string()], Duration::from_millis(100)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_pane_asks_again_before_it_runs_claude() {
+        let line = |settings: &Settings| {
+            let argv = claude_argv(settings, "my session", Some("abc"));
+            shell_line(settings, Path::new("/p/my app"), Path::new("/h/.claude"), "my session", &argv)
+        };
+        assert_eq!(line(&Settings::default()), "cd '/p/my app' && env CLAUDE_CONFIG_DIR=/h/.claude claude --resume abc");
+        let asks = Settings { may_open: vec!["/bin/ask".to_string(), "--open?".to_string()], ..Settings::default() };
+        assert_eq!(
+            line(&asks),
+            "cd '/p/my app' && /bin/ask '--open?' 'my session' && env CLAUDE_CONFIG_DIR=/h/.claude claude --resume abc"
+        );
+    }
+
+    #[test]
     fn shell_words_are_quoted() {
+        assert_eq!(quote(""), "''");
         assert_eq!(quote("/Users/x/my app"), "'/Users/x/my app'");
         assert_eq!(quote("--resume"), "--resume");
     }

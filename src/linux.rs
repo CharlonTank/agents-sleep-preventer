@@ -184,7 +184,7 @@ fn main() -> Result<()> {
         Commands::Telegram { command } => std::process::exit(telegram::run(command)),
         Commands::Monitor { command } => std::process::exit(monitor::run(command)),
         Commands::Workshop { profile, force, only } => {
-            workshop::open(profile.as_deref(), force, only.as_deref())?
+            std::process::exit(workshop::open(profile.as_deref(), force, only.as_deref())?)
         }
         Commands::WorkshopPilot { plan } => workshop::pilot(serde_json::from_str(&plan)?),
         Commands::Serve => {
