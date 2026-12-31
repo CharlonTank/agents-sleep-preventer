@@ -2817,13 +2817,14 @@ impl Bot {
 
     /// In the group, once every 6 h at most: the session isn't there, the
     /// owner is told, the message waits. Nothing more (no project, no Mac).
+    /// Nothing in a group that lives in the app: it shows who listens.
     fn tell_group_absent(&self, entry: &Object, name: &str, at: f64) {
         let moved = self.migrations();
         let chat = self.latest(entry.int("chat_id").unwrap_or(0), Some(&moved));
         let Some(group) = self.groups().get(&chat).cloned() else {
             return;
         };
-        if group.text("session") != Some(name) {
+        if group.text("session") != Some(name) || self.group_in_app(chat) {
             return;
         }
         let recently = self.store.entries().iter().any(|e| {
@@ -2840,12 +2841,6 @@ impl Bot {
             "Claude n’est pas disponible pour le moment. Votre message est bien gardé : il le lira dès son retour, et {owner} est prévenu.",
             "Claude isn't available right now. Your message is kept safe: it will read it as soon as it's back, and {owner} has been told."
         );
-        if let Ok(Some(place)) = self.app_place(chat, &group, None) {
-            let mut record = obj(json!({"at": at, "from": "bot", "event": "absente", "text": text}));
-            record.extend(place);
-            let _ = self.to_app(name, record, false);
-            return;
-        }
         let Ok((message, chat, _)) = self.group_send(
             "sendMessage",
             chat,

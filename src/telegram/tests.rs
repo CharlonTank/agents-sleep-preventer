@@ -2207,7 +2207,7 @@ fn a_group_stays_on_telegram_without_a_yes_unless_it_is_listed() {
 }
 
 #[test]
-fn a_group_in_the_owners_app_is_told_there_that_its_session_is_away() {
+fn a_group_in_the_owners_app_is_not_told_that_its_session_is_away() {
     let mut h = harness();
     h.group();
     h.session("alice-site", false, json!({}));
@@ -2215,13 +2215,9 @@ fn a_group_in_the_owners_app_is_told_there_that_its_session_is_away() {
     h.bot.private_app = Some(app(TAKES).0);
     h.bot.group_app = group_app(TAKES).0;
     h.bot.warn_stale(now() + 200.0).unwrap();
-    h.dispatch(alice(2, 71, "allô ?"));
-    h.bot.warn_stale(now() + 400.0).unwrap();
-    let entries = h.bot.store.entries();
-    let told: Vec<&Object> = entries.iter().filter(|e| e.text("event") == Some("absente")).collect();
-    assert_eq!(told.len(), 1, "once every 6 h");
-    assert_eq!((told[0].text("from"), told[0].int("chat_id")), (Some("bot"), Some(GROUP)));
-    assert!(told[0].int("message_id").unwrap() < 0 && told[0].text("text").unwrap().starts_with("Claude n’est pas"));
+    let last = h.last_entry();
+    assert!(last.text("text").unwrap().starts_with('⏳') && last.get("chat_id").is_none(), "only the owner is told");
+    assert!(h.bot.store.entries().iter().all(|e| e.text("event").is_none()));
     assert!(h.tg.borrow().calls.is_empty());
 }
 
