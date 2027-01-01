@@ -68,7 +68,7 @@ Install this tool. Your computer stays awake while your agent works; normal slee
 
 ### Linux server (Telegram, RAM and disk watch, workshop)
 
-For a machine that never turns off, without a desktop. Download the archive from GitHub, check it, then install it (no root needed):
+For a machine that never turns off, without a desktop. The 5.8.20 build needs glibc 2.43 (Ubuntu 26.04): on an older system it stops with `GLIBC_2.43 not found`. Download the archive from GitHub, check it, then install it (no root needed):
 
 ```bash
 curl -fLO https://github.com/CharlonTank/agents-sleep-preventer/releases/download/v5.8.20/AgentsSleepPreventer-5.8.20-linux-x86_64.tar.gz

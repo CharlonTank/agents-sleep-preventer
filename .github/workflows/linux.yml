@@ -11,19 +11,29 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: a binary only runs on a glibc at least as recent as
+    # the one it was linked against, and servers are rarely on the newest.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The C and C++ objects in the cache belong to one Ubuntu version.
+          key: ubuntu-24.04
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
       - name: Build
         run: cargo build --release --locked
+      - name: Runs on glibc 2.39 (Ubuntu 24.04, Debian 13)
+        run: |
+          newest=$(objdump -T target/release/asp | grep -o 'GLIBC_2\.[0-9]*' | sort -Vu | tail -1)
+          echo "needs $newest"
+          test "$(printf '%s\n' "$newest" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39
       - name: Smoke test
         run: |
           ./target/release/asp --version
